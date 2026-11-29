@@ -462,6 +462,19 @@ body.mini-on .toast{bottom:calc(var(--navh) + 78px)}
 body.mini-on .atoast{bottom:calc(var(--navh) + 72px)}
 [data-theme="night"] .mini-bar{background:rgba(29,25,48,.94)}
 [data-theme="night"] .mini .ic{background:#eee3d8}
+
+/* 沐浴と、7つのボタン（4列） */
+:root{--g-bath:linear-gradient(135deg,#bdeeff,#5cc3e6)}
+:root[data-theme="night"]{--g-bath:linear-gradient(135deg,#7fb6c9,#3f8fab)}
+.act-grid{grid-template-columns:repeat(4,1fr);gap:7px}
+.act{flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:4px;padding:10px 3px 9px;min-height:0;font-size:13px}
+.act b{width:46px;height:46px;padding:6px}
+.act .al{align-items:center;width:100%}
+.act small{text-align:center}
+.mini-bar{grid-template-columns:repeat(7,1fr);gap:4px;padding:8px 8px 7px}
+.mini{font-size:10px}
+.mini .ic{width:26px;height:26px}
+.tag-bath{background:#5cc3e6}
 </style>
 </head>
 <body data-screen="loading">

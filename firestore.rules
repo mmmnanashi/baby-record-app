@@ -58,7 +58,7 @@ service cloud.firestore {
       match /events/{eid} {
         allow read, delete: if isMember(fid);
         allow create, update: if isMember(fid)
-          && request.resource.data.type in ['feed', 'sleep', 'diaper', 'temp', 'memo']
+          && request.resource.data.type in ['feed', 'sleep', 'diaper', 'temp', 'memo', 'bath']
           && request.resource.data.t is number;
       }
     }

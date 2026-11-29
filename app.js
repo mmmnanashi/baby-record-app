@@ -70,7 +70,8 @@ const TYPES = {
   sleep:  {label:'睡眠', icon:ICON.sleep, color:'var(--g-sleep)'},
   diaper: {label:'おむつ', icon:ICON.diaper, color:'var(--g-diaper)'},
   temp:   {label:'体温', icon:ICON.temp, color:'var(--g-temp)'},
-  memo:   {label:'メモ', icon:ICON.memo, color:'var(--g-memo)'}
+  memo:   {label:'メモ', icon:ICON.memo, color:'var(--g-memo)'},
+  bath:   {label:'沐浴', icon:ICON.bath, color:'var(--g-bath)'}
 };
 // 便色カード（母子健康手帳）に合わせた7段階。画面の色はあくまで目安
 const STOOL = [
@@ -381,7 +382,11 @@ function putEvent(ev){
   delete data.updatedAt;
   data.by = data.by || S.user.uid;
   data.updatedAt = serverTimestamp();
-  setDoc(doc(eventsCol(), ev.id), data).catch(e => { console.error(e); toast('保存に失敗しました（' + (e.code || 'エラー') + '）'); });
+  setDoc(doc(eventsCol(), ev.id), data).catch(e => {
+    console.error(e);
+    if(e.code === 'permission-denied' && ev.type === 'bath') showError('沐浴を保存できませんでした', { code: 'permission-denied', message: 'Firebaseのルールに「沐浴（bath）」がまだ入っていません。新しい firestore.rules を貼り直して「公開」してください。' });
+    else toast('保存に失敗しました（' + (e.code || 'エラー') + '）');
+  });
 }
 function removeEvent(id){
   deleteDoc(doc(eventsCol(), id)).catch(e => { console.error(e); toast('削除に失敗しました'); });
@@ -418,6 +423,7 @@ function describe(e){
     }
     case 'temp':   return `${esc(e.value)}℃`;
     case 'memo':   return esc(e.memo?.slice(0, 30) || 'メモ');
+    case 'bath':   return '沐浴';
   }
   return '';
 }
@@ -451,6 +457,7 @@ function renderToday(){
       <button class="act" style="background:var(--g-sleep)" data-act="sleep"><b>${ongoing ? ICON.wake : ICON.sleep}</b><span class="al">${ongoing ? '起きた' : '寝た'}<small>すぐ記録</small></span></button>
       <button class="act" style="background:var(--g-diaper)" data-act="diaper"><b>${ICON.diaper}</b><span class="al">おむつ<small>おしっこ</small></span></button>
       <button class="act" style="background:var(--g-temp)" data-act="temp"><b>${ICON.temp}</b><span class="al">体温<small>入力</small></span></button>
+      <button class="act" style="background:var(--g-bath)" data-act="bath"><b>${ICON.bath}</b><span class="al">沐浴<small>すぐ記録</small></span></button>
       <button class="act" style="background:var(--g-memo)" data-act="memo"><b>${ICON.memo}</b><span class="al">メモ<small>入力</small></span></button>
     </div>
     <p class="act-hint">タップですぐ記録（母乳はタイマー） ・ <b>長押し</b>で詳しく入力</p>
@@ -460,6 +467,7 @@ function renderToday(){
          ['sleep', 'var(--g-sleep)', ongoing ? ICON.wake : ICON.sleep, ongoing ? '起きた' : '寝た'],
          ['diaper', 'var(--g-diaper)', ICON.diaper, 'おむつ'],
          ['temp', 'var(--g-temp)', ICON.temp, '体温'],
+         ['bath', 'var(--g-bath)', ICON.bath, '沐浴'],
          ['memo', 'var(--g-memo)', ICON.memo, 'メモ']]
         .map(([k, g, ic, l]) => `<button class="mini" data-act="${k}" style="background:${g}" tabindex="-1">${ic}<span>${l}</span></button>`).join('')}
     </div>
@@ -474,6 +482,7 @@ function renderToday(){
       <div class="stat"><div class="k">前回から</div>
         ${sinceRow('ミルク', lastMilk, 'milk', 'ml')}
         ${sinceRow('母乳', lastBreast, 'breast', '分')}
+        ${lastBathRow()}
         ${lastMilk ? '<button class="al-reg" id="al_reg">⏰ ミルクのアラームを登録</button>' : ''}
       </div>
     </div>
@@ -980,6 +989,23 @@ function lastPoopHTML(){
   }
   return `<div class="lastpoop">最後のうんち<br><b>${when}</b>${c ? ` <span class="sw" style="background:${c[1]}"></span>` : ''}<small>（${ago}）</small>${self}</div>`;
 }
+// 最後の沐浴（今日・昨日・n日前）
+function lastBathRow(){
+  const bs = S.events.filter(e => e.type === 'bath');
+  const e = bs[bs.length - 1];
+  if(!e) return '<div class="since"><span class="tag tag-bath">沐浴</span><b class="none">—</b></div>';
+  const n = dayDiff(Date.now(), e.t);
+  return `<div class="since"><span class="tag tag-bath">沐浴</span><b>${n === 0 ? '今日' : n === 1 ? '昨日' : n + '日前'}</b><small>${hm(e.t)}</small></div>`;
+}
+function quickBath(){
+  const ev = { id: uid(), type: 'bath', t: Date.now() };
+  putEvent(ev);
+  buzz();
+  actionToast('沐浴を記録しました 🛁', [
+    { label: '取り消す', fn: undo(ev.id) },
+    ...[10, 20, 30].map(m => ({ label: `${m}分前`, fn: () => { putEvent({ ...ev, t: ev.t - m * MIN }); toast(`沐浴の時刻を${hm(ev.t - m * MIN)}にしました ✓`); } })),
+  ]);
+}
 function sinceRow(label, e, cls, unit, extra = ''){
   return `<div class="since"><span class="tag tag-${cls}">${label}</span>`
     + (e ? `<b>${durTxt(Date.now() - e.t)}</b><small>${hm(e.t)}${e.amount ? ' ・ ' + esc(e.amount) + unit : ''}${e.side ? ' ・ ' + esc(e.side) : ''}${extra}</small>` : '<b class="none">—</b>')
@@ -1021,8 +1047,8 @@ function watchActGrid(){
 // ボタン：タップで即記録、授乳とおむつは長押しで入力画面
 function bindActButton(b){
   const t = b.dataset.act;
-  const quick = t === 'breast' || t === 'milk' || t === 'diaper' || t === 'sleep';
-  const longOpen = () => t === 'sleep' ? openSleepSheet() : t === 'diaper' ? openForm('diaper') : openForm('feed', null, { sub: t === 'milk' ? 'ミルク' : '母乳' });
+  const quick = t === 'breast' || t === 'milk' || t === 'diaper' || t === 'sleep' || t === 'bath';
+  const longOpen = () => t === 'sleep' ? openSleepSheet() : t === 'diaper' ? openForm('diaper') : t === 'bath' ? openForm('bath') : openForm('feed', null, { sub: t === 'milk' ? 'ミルク' : '母乳' });
   let timer = null, long = false;
   if(quick){
     const cancel = () => { clearTimeout(timer); timer = null; b.classList.remove('pressing'); };
@@ -1040,6 +1066,7 @@ function bindActButton(b){
     else if(t === 'milk') quickFeed('ミルク');
     else if(t === 'breast') openBreastTimer();
     else if(t === 'diaper') quickDiaper();
+    else if(t === 'bath') quickBath();
     else openForm(t);
   };
 }
