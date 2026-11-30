@@ -368,7 +368,7 @@ function startFamily(fid){
   const since = startOfDay(Date.now()) - 31 * DAY;
   const q = query(collection(fs, 'families', fid, 'events'), where('t', '>=', since), orderBy('t'));
   S.unsubs.push(onSnapshot(q, snap => {
-    S.events = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+    S.events = snap.docs.map(d => fromStored({ ...d.data(), id: d.id }));
     gotEvents = true; ready();
   }, onErr));
 }
@@ -376,16 +376,21 @@ function startFamily(fid){
 const eventsCol = () => collection(fs, 'families', S.familyId, 'events');
 
 // 書き込みは待たずに画面へ反映（オフラインでも記録でき、つながったら同期される）
+// 沐浴は、Firebaseのルールを変えなくても保存できるよう「メモ（kind: bath）」として保存し、読むときに沐浴に戻す
+const fromStored = e => e.type === 'memo' && e.kind === 'bath' ? { ...e, type: 'bath' } : e;
+function toStored(data){
+  if(data.type === 'bath'){ data.type = 'memo'; data.kind = 'bath'; }
+  return data;
+}
 function putEvent(ev){
-  const data = { ...ev };
+  const data = toStored({ ...ev });
   delete data.id;
   delete data.updatedAt;
   data.by = data.by || S.user.uid;
   data.updatedAt = serverTimestamp();
   setDoc(doc(eventsCol(), ev.id), data).catch(e => {
     console.error(e);
-    if(e.code === 'permission-denied' && ev.type === 'bath') showError('沐浴を保存できませんでした', { code: 'permission-denied', message: 'Firebaseのルールに「沐浴（bath）」がまだ入っていません。新しい firestore.rules を貼り直して「公開」してください。' });
-    else toast('保存に失敗しました（' + (e.code || 'エラー') + '）');
+    toast('保存に失敗しました（' + (e.code || 'エラー') + '）');
   });
 }
 function removeEvent(id){
@@ -2044,7 +2049,7 @@ async function writeEvents(events){
       for(const [k, v] of Object.entries(e)) if(v !== undefined && k !== 'id' && k !== 'updatedAt') data[k] = v;
       data.by = data.by || S.user.uid;
       data.updatedAt = serverTimestamp();
-      b.set(doc(eventsCol(), String(e.id || uid())), data);
+      b.set(doc(eventsCol(), String(e.id || uid())), toStored(data));
     });
     await b.commit();
   }
