@@ -71,7 +71,8 @@ const TYPES = {
   diaper: {label:'おむつ', icon:ICON.diaper, color:'var(--g-diaper)'},
   temp:   {label:'体温', icon:ICON.temp, color:'var(--g-temp)'},
   memo:   {label:'メモ', icon:ICON.memo, color:'var(--g-memo)'},
-  bath:   {label:'沐浴', icon:ICON.bath, color:'var(--g-bath)'}
+  bath:   {label:'沐浴', icon:ICON.bath, color:'var(--g-bath)'},
+  paci:   {label:'おしゃぶり', icon:ICON.paci, color:'var(--g-paci)'}
 };
 // 便色カード（母子健康手帳）に合わせた7段階。画面の色はあくまで目安
 const STOOL = [
@@ -377,9 +378,10 @@ const eventsCol = () => collection(fs, 'families', S.familyId, 'events');
 
 // 書き込みは待たずに画面へ反映（オフラインでも記録でき、つながったら同期される）
 // 沐浴は、Firebaseのルールを変えなくても保存できるよう「メモ（kind: bath）」として保存し、読むときに沐浴に戻す
-const fromStored = e => e.type === 'memo' && e.kind === 'bath' ? { ...e, type: 'bath' } : e;
+const AS_MEMO = ['bath', 'paci'];
+const fromStored = e => e.type === 'memo' && AS_MEMO.includes(e.kind) ? { ...e, type: e.kind } : e;
 function toStored(data){
-  if(data.type === 'bath'){ data.type = 'memo'; data.kind = 'bath'; }
+  if(AS_MEMO.includes(data.type)){ data.kind = data.type; data.type = 'memo'; }
   return data;
 }
 function putEvent(ev){
@@ -429,6 +431,7 @@ function describe(e){
     case 'temp':   return `${esc(e.value)}℃`;
     case 'memo':   return esc(e.memo?.slice(0, 30) || 'メモ');
     case 'bath':   return '沐浴';
+    case 'paci':   return e.end ? `おしゃぶり ${durTxt(e.end - e.t)}` : `おしゃぶり中（${durTxt(Date.now() - e.t)}）`;
   }
   return '';
 }
@@ -452,6 +455,10 @@ function renderToday(){
 
   $('v-today').innerHTML = `
     ${btLoad() ? `<button class="banner bt-banner" id="btBanner">${btBannerInner(btLoad())}</button>` : ''}
+    ${paciOn() ? `<button class="banner paci-banner" id="paciBanner">
+      <span class="bn-main"><span class="bn-ic">${ICON.paci}<span>おしゃぶり中</span></span><small>${hm(paciOn().t)} から ・ 経過 ${durTxt(Date.now() - paciOn().t)}</small></span>
+      <span class="bn-wake"><span>タップで<br>終わり</span></span>
+    </button>` : ''}
     ${ongoing ? `<button class="banner" id="wakeBanner">
       <span class="bn-main"><span class="bn-ic">${ICON.sleep}<span>すやすや睡眠中</span></span><small>${hm(ongoing.t)} から ・ 経過 ${durTxt(Date.now() - ongoing.t)}</small></span>
       <span class="bn-wake">${ICON.wake}<span>タップで<br>起きた</span></span>
@@ -463,6 +470,7 @@ function renderToday(){
       <button class="act" style="background:var(--g-diaper)" data-act="diaper"><b>${ICON.diaper}</b><span class="al">おむつ<small>おしっこ</small></span></button>
       <button class="act" style="background:var(--g-temp)" data-act="temp"><b>${ICON.temp}</b><span class="al">体温<small>入力</small></span></button>
       <button class="act" style="background:var(--g-bath)" data-act="bath"><b>${ICON.bath}</b><span class="al">沐浴<small>すぐ記録</small></span></button>
+      <button class="act" style="background:var(--g-paci)" data-act="paci"><b>${ICON.paci}</b><span class="al">おしゃぶり<small>${paciOn() ? '使用中…' : 'すぐ記録'}</small></span></button>
       <button class="act" style="background:var(--g-memo)" data-act="memo"><b>${ICON.memo}</b><span class="al">メモ<small>入力</small></span></button>
     </div>
     <p class="act-hint">タップですぐ記録（母乳はタイマー） ・ <b>長押し</b>で詳しく入力</p>
@@ -473,6 +481,7 @@ function renderToday(){
          ['diaper', 'var(--g-diaper)', ICON.diaper, 'おむつ'],
          ['temp', 'var(--g-temp)', ICON.temp, '体温'],
          ['bath', 'var(--g-bath)', ICON.bath, '沐浴'],
+         ['paci', 'var(--g-paci)', ICON.paci, paciOn() ? '使用中' : 'おしゃぶり'],
          ['memo', 'var(--g-memo)', ICON.memo, 'メモ']]
         .map(([k, g, ic, l]) => `<button class="mini" data-act="${k}" style="background:${g}" tabindex="-1">${ic}<span>${l}</span></button>`).join('')}
     </div>
@@ -482,7 +491,7 @@ function renderToday(){
     ${miltonHTML()}
     <div class="stats">
       <div class="stat"><div class="k">今日の授乳</div><div class="v">${feedSessions(list).length}<small>回</small></div><div class="d">ミルク${todayMilk}回 ${milk}ml ・ 母乳${todayBreast}回</div></div>
-      <div class="stat"><div class="k">今日の睡眠</div><div class="v">${durTxt(sleepMs)}</div><div class="d">${sleeps.length}回</div></div>
+      <div class="stat"><div class="k">今日の睡眠</div><div class="v">${durTxt(sleepMs)}</div><div class="d">${sleeps.length}回</div>${paciTodayHTML(list)}</div>
       <div class="stat"><div class="k">今日のおむつ</div><div class="v">${diapers.length}<small>回</small></div><div class="d">おしっこ ${pee} ・ うんち ${poop}</div>${lastPoopHTML()}</div>
       <div class="stat"><div class="k">前回から</div>
         ${sinceRow('ミルク', lastMilk, 'milk', 'ml')}
@@ -496,6 +505,7 @@ function renderToday(){
   $('v-today').querySelectorAll('[data-act]').forEach(bindActButton);
   watchActGrid();
   if($('wakeBanner')) $('wakeBanner').onclick = quickSleep;
+  if($('paciBanner')) $('paciBanner').onclick = quickPaci;
   if($('al_reg')) $('al_reg').onclick = () => openAlarmSheet();
   if($('btBanner')){ $('btBanner').onclick = openBreastTimer; btTick(); }
   if($('mt_done')) $('mt_done').onclick = miltonDone;
@@ -1002,6 +1012,41 @@ function lastBathRow(){
   const n = dayDiff(Date.now(), e.t);
   return `<div class="since"><span class="tag tag-bath">沐浴</span><b>${n === 0 ? '今日' : n === 1 ? '昨日' : n + '日前'}</b><small>${hm(e.t)}</small></div>`;
 }
+/* ---------- おしゃぶり（使い始め〜終わり） ---------- */
+const paciOn = () => S.events.find(e => e.type === 'paci' && !e.end) || null;
+function paciTodayHTML(list){
+  const ps = list.filter(e => e.type === 'paci');
+  if(!ps.length) return '';
+  const ms = ps.reduce((a, e) => a + ((e.end ?? Date.now()) - e.t), 0);
+  return `<div class="paci-today"><span class="tag tag-paci">おしゃぶり</span>${ps.length}回 ・ ${durTxt(ms)}</div>`;
+}
+function quickPaci(){
+  const on = paciOn();
+  const pressed = Date.now();
+  buzz();
+  if(on){
+    const ev = { ...on, end: pressed };
+    putEvent(ev);
+    actionToast(`おしゃぶり終わり（${durTxt(pressed - on.t)}）`, [
+      { label: '取り消す', fn: () => { putEvent({ ...on, end: null }); toast('取り消しました'); } },
+      ...[10, 20, 30].map(m => ({ label: `${m}分前`, fn: () => {
+        const end = pressed - m * MIN;
+        if(end <= on.t){ toast('使い始めより前になってしまいます'); return; }
+        putEvent({ ...ev, end }); toast(`終わりの時刻を${hm(end)}にしました ✓`);
+      } }))
+    ]);
+  } else {
+    const ev = { id: uid(), type: 'paci', t: pressed, end: null };
+    putEvent(ev);
+    actionToast('おしゃぶりを使い始めました（終わったらもう一度タップ）', [
+      { label: '取り消す', fn: undo(ev.id) },
+      ...[10, 20, 30].map(m => ({ label: `${m}分前`, fn: () => {
+        const t = pressed - m * MIN;
+        putEvent({ ...ev, t }); toast(`使い始めの時刻を${hm(t)}にしました ✓`);
+      } }))
+    ]);
+  }
+}
 function quickBath(){
   const ev = { id: uid(), type: 'bath', t: Date.now() };
   putEvent(ev);
@@ -1052,8 +1097,8 @@ function watchActGrid(){
 // ボタン：タップで即記録、授乳とおむつは長押しで入力画面
 function bindActButton(b){
   const t = b.dataset.act;
-  const quick = t === 'breast' || t === 'milk' || t === 'diaper' || t === 'sleep' || t === 'bath';
-  const longOpen = () => t === 'sleep' ? openSleepSheet() : t === 'diaper' ? openForm('diaper') : t === 'bath' ? openForm('bath') : openForm('feed', null, { sub: t === 'milk' ? 'ミルク' : '母乳' });
+  const quick = t === 'breast' || t === 'milk' || t === 'diaper' || t === 'sleep' || t === 'bath' || t === 'paci';
+  const longOpen = () => t === 'sleep' ? openSleepSheet() : t === 'diaper' ? openForm('diaper') : t === 'bath' ? openForm('bath') : t === 'paci' ? openForm('paci', paciOn()?.id) : openForm('feed', null, { sub: t === 'milk' ? 'ミルク' : '母乳' });
   let timer = null, long = false;
   if(quick){
     const cancel = () => { clearTimeout(timer); timer = null; b.classList.remove('pressing'); };
@@ -1072,6 +1117,7 @@ function bindActButton(b){
     else if(t === 'breast') openBreastTimer();
     else if(t === 'diaper') quickDiaper();
     else if(t === 'bath') quickBath();
+    else if(t === 'paci') quickPaci();
     else openForm(t);
   };
 }
@@ -1362,9 +1408,11 @@ function openForm(type, id, preset = {}){
     const v = type === 'temp' ? (e.value ?? '') : (e.amount ?? '');
     h += `<label id="amtLabel">${amtLabel()}<input id="f_amt" type="number" inputmode="decimal" step="any" value="${esc(v)}" placeholder="${type === 'temp' ? '36.5' : ''}"></label>`;
   }
-  h += `<label>${type === 'sleep' ? '寝た時間' : '時刻'}<input id="f_t" type="datetime-local" value="${toInput(e.t ?? Date.now())}"></label>`;
+  h += `<label>${type === 'sleep' ? '寝た時間' : type === 'paci' ? '使い始め' : '時刻'}<input id="f_t" type="datetime-local" value="${toInput(e.t ?? Date.now())}"></label>`;
   if(type === 'sleep')
     h += `<label>起きた時間（空欄だと睡眠中）<input id="f_end" type="datetime-local" value="${e.end ? toInput(e.end) : ''}"></label>`;
+  if(type === 'paci')
+    h += `<label>終わり（空欄だと使用中）<input id="f_end" type="datetime-local" value="${e.end ? toInput(e.end) : (ev ? '' : toInput(Date.now()))}"></label>`;
   h += `<label>${type === 'memo' ? '内容' : 'メモ（任意）'}<textarea id="f_note">${esc(e.memo)}</textarea></label>`;
   h += `<div class="btns">${ev ? '<button class="danger" id="f_del">削除</button>' : ''}<button class="ghost" id="f_cancel">やめる</button><button class="primary" id="f_save">保存</button></div>`;
   openSheet(h);
@@ -1419,10 +1467,11 @@ function saveForm(){
   const ev = {id: F.id || uid(), type: F.type, t: new Date(tv).getTime()};
   if(F.by) ev.by = F.by;
 
-  if(F.type === 'sleep'){
+  if(F.type === 'sleep' || F.type === 'paci'){
     const en = $('f_end').value;
     ev.end = en ? new Date(en).getTime() : null;
-    if(ev.end && ev.end < ev.t){ toast('起きた時間が寝た時間より前です'); return; }
+    if(ev.end && ev.end < ev.t){ toast(F.type === 'paci' ? '終わりが使い始めより前です' : '起きた時間が寝た時間より前です'); return; }
+    if(F.type === 'paci' && !ev.end && S.events.some(x => x.type === 'paci' && !x.end && x.id !== ev.id)){ toast('もう「使用中」のおしゃぶりがあります'); return; }
   }
   if(F.type === 'feed'){
     ev.sub = F.sub;
@@ -1546,6 +1595,7 @@ function renderStats(){
       feeds: feedSessions(L).length,
       ml: feeds.filter(e => e.sub === 'ミルク').reduce((a,e) => a + (e.amount || 0), 0),
       sleep: L.filter(e => e.type === 'sleep').reduce((a,e) => a + sleepDur(e), 0) / HOUR,
+      paci: L.filter(e => e.type === 'paci').reduce((a,e) => a + ((e.end ?? Date.now()) - e.t), 0) / HOUR,
       diaper: L.filter(e => e.type === 'diaper').length,
       poop: L.filter(isPoop).length
     };
@@ -1578,6 +1628,7 @@ function renderStats(){
     ${barsHTML(ICON.feed, '授乳回数（回/日）', rows, 'feeds', 'var(--feed)', v => v)}
     ${barsHTML(ICON.feed, 'ミルク量（ml/日）', rows, 'ml', 'var(--feed)', v => v)}
     ${barsHTML(ICON.sleep, '睡眠時間（時間/日）', rows, 'sleep', 'var(--sleep)', v => r1(v))}
+    ${S.events.some(e => e.type === 'paci') ? barsHTML(ICON.paci, 'おしゃぶりの時間（時間/日）', rows, 'paci', 'var(--paci)', v => r1(v)) : ''}
     ${barsHTML(ICON.diaper, 'おむつ回数（回/日）', rows, 'diaper', 'var(--diaper)', v => v)}
     ${barsHTML(ICON.diaper, 'うんち回数（回/日）', rows, 'poop', 'var(--poop)', v => v)}
     ${stoolColorHTML(start)}

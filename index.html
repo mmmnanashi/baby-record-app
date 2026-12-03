@@ -475,6 +475,17 @@ body.mini-on .atoast{bottom:calc(var(--navh) + 72px)}
 .mini{font-size:10px}
 .mini .ic{width:26px;height:26px}
 .tag-bath{background:#5cc3e6}
+
+/* おしゃぶり */
+:root{--paci:#a8c93a;--g-paci:linear-gradient(135deg,#ecf7a6,#a9cf3c)}
+:root[data-theme="night"]{--paci:#8aa63a;--g-paci:linear-gradient(135deg,#b7c47a,#7d9a35)}
+.paci-banner{background:var(--g-paci)!important;box-shadow:0 3px 10px rgba(150,190,60,.35)!important}
+.paci-banner .bn-wake{color:#6f8a24;padding:8px 12px}
+.tag-paci{background:var(--paci);min-width:0}
+.paci-today{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);font-size:11px;color:var(--sub);display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.mini-bar{grid-template-columns:repeat(8,1fr);gap:3px;padding:8px 6px 7px}
+.mini span{font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;letter-spacing:-.04em}
+.act .al{font-size:12.5px;white-space:nowrap}
 </style>
 </head>
 <body data-screen="loading">
