@@ -118,6 +118,7 @@ const S = {
   milton: null,     // ミルトン（消毒液）を最後に交換した時刻 {t, by}
   diaperBrands: null, diaperBrand: '',   // おむつ比較：ブランドの一覧と、今使っているブランド
   notes: {},        // 家族のメモ（日時に結びつかないメモ） {id: {text, pinned, by, t}}
+  todos: {},        // 日程の決まっていないやること {id: {text, memo, by, t, done: {t, by} | null}}
   tasks: {},        // 短期間の予定 {id: {name, freq, every, time, start, end, done:{日付:{t,by}}}}
   members: {},     // uid -> {name, photo}
   events: [],
@@ -173,7 +174,7 @@ $('loginBtn').onclick = async () => {
 onAuthStateChanged(auth, async user => {
   stopListeners();
   S.user = user;
-  S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.diaperBrands = null; S.diaperBrand = ''; S.ready = false;
+  S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.todos = {}; S.diaperBrands = null; S.diaperBrand = ''; S.ready = false;
   if(!user){ showScreen('login'); return; }
   showScreen('loading');
   try{
@@ -354,6 +355,7 @@ function startFamily(fid){
     S.milton = snap.data()?.milton || null;
     S.tasks = snap.data()?.tasks || {};
     S.notes = snap.data()?.notes || {};
+    S.todos = snap.data()?.todos || {};
     S.diaperBrands = snap.data()?.diaperBrands || null;
     S.diaperBrand = snap.data()?.diaperBrand || '';
     gotFamily = true; ready();
@@ -487,6 +489,7 @@ function renderToday(){
     </div>
     <button class="brand-pill" id="brandPill">${ICON.diaper}<span>${S.diaperBrand ? `おむつ：<b>${esc(S.diaperBrand)}</b>` : '使っているおむつを選ぶ（比較用）'}</span><i>変更 ›</i></button>
     ${tasksHTML()}
+    ${todosHTML()}
     ${notesHTML()}
     ${miltonHTML()}
     <div class="stats">
@@ -510,11 +513,96 @@ function renderToday(){
   if($('btBanner')){ $('btBanner').onclick = openBreastTimer; btTick(); }
   if($('mt_done')) $('mt_done').onclick = miltonDone;
   bindTasks($('v-today'));
+  bindTodos($('v-today'));
   bindNotes($('v-today'));
   if($('brandPill')) $('brandPill').onclick = openBrandSheet;
   if($('mt_edit')) $('mt_edit').onclick = miltonEdit;
   $('v-today').querySelectorAll('[data-ev]').forEach(li => li.onclick = () => openForm(null, li.dataset.ev));
 }
+/* ---------- やることリスト（日程の決まっていないこと） ---------- */
+// 例：近所でかかりつけ医を探す、出生届、児童手当の申請。終わったらチェック。家族の情報に保存して共有
+let todoDoneOpen = false;
+function todoList(){
+  return Object.entries(S.todos || {})
+    .map(([id, x]) => ({ id, ...x }))
+    .filter(x => x && typeof x.text === 'string' && x.text.trim());
+}
+function whenBy(t, by){
+  const d = new Date(t);
+  const day = startOfDay(t) === startOfDay(Date.now()) ? '今日' : `${d.getMonth() + 1}/${d.getDate()}`;
+  return `${day} ${hm(t)}${whoName(by) ? ' ・ ' + esc(whoName(by)) : ''}`;
+}
+function todosHTML(){
+  const all = todoList();
+  if(!all.length) return `<button class="task-add-empty" id="td_add"><span>${ICON.task}</span>やることを追加<small>近所でかかりつけ医を探す、出生届、児童手当の申請など、日程が決まっていないこと</small></button>`;
+  const open = all.filter(x => !x.done).sort((a, b) => (a.t || 0) - (b.t || 0));
+  const done = all.filter(x => x.done).sort((a, b) => (b.done.t || 0) - (a.done.t || 0));
+  const item = x => `
+    <li class="task${x.done ? ' done' : ''}">
+      <button class="t-check" data-todo-check="${esc(x.id)}" aria-label="${x.done ? '未完了に戻す' : '完了'}">${x.done ? '✓' : ''}</button>
+      <div class="t-body" data-todo-edit="${esc(x.id)}"><b>${esc(x.text)}</b>
+        <small>${x.done ? `✓ ${whenBy(x.done.t, x.done.by)}` : esc(x.memo ? x.memo.split('\n')[0] : '')}</small></div>
+    </li>`;
+  return `<div class="card tasks todos">
+    <div class="tasks-head"><h3>やること${open.length ? `<span class="badge todo-badge">${open.length}</span>` : ''}</h3><button class="t-add" id="td_add">＋ 追加</button></div>
+    ${open.length ? `<ul class="tasklist">${open.map(item).join('')}</ul>` : '<p class="note todo-clear">ぜんぶ終わりました 🎉</p>'}
+    ${done.length ? `<button class="note-more" id="td_done">${todoDoneOpen ? '完了したものを閉じる' : `完了したもの（${done.length}件）`}</button>
+      ${todoDoneOpen ? `<ul class="tasklist">${done.map(item).join('')}</ul>` : ''}` : ''}
+  </div>`;
+}
+function bindTodos(root){
+  if($('td_add')) $('td_add').onclick = () => openTodoForm(null);
+  if($('td_done')) $('td_done').onclick = () => { todoDoneOpen = !todoDoneOpen; renderToday(); };
+  root.querySelectorAll('[data-todo-check]').forEach(b => b.onclick = () => toggleTodo(b.dataset.todoCheck));
+  root.querySelectorAll('[data-todo-edit]').forEach(b => b.onclick = () => openTodoForm(b.dataset.todoEdit));
+}
+function saveTodoField(path, val){
+  updateDoc(doc(fs, 'families', S.familyId), { [path]: val }).catch(e => { console.error(e); toast('保存に失敗しました'); });
+}
+function toggleTodo(id){
+  const x = S.todos[id];
+  if(!x) return;
+  if(x.done){
+    saveTodoField(`todos.${id}.done`, null);
+    toast('未完了に戻しました');
+  } else {
+    saveTodoField(`todos.${id}.done`, { t: Date.now(), by: S.user.uid });
+    buzz();
+    actionToast(`「${x.text}」完了 🎉`, [{ label: '取り消す', fn: () => { saveTodoField(`todos.${id}.done`, null); toast('未完了に戻しました'); } }]);
+  }
+}
+function openTodoForm(id){
+  const x = id ? S.todos[id] : null;
+  const tid = id || uid();
+  openSheet(`
+    <h3 class="fh"><span class="fh-ic" style="background:var(--g-task)">${ICON.task}</span>やることを${x ? '編集' : '追加'}</h3>
+    <label>やること<input id="td_text" maxlength="60" value="${esc(x?.text || '')}" placeholder="例：近所でかかりつけ医を探す"></label>
+    <div class="chips pick">${['かかりつけ医を探す', '出生届', '児童手当の申請', '乳幼児医療証の申請', '予防接種の予約', '1か月健診の予約'].map(n => `<button type="button" class="chip" data-td-name="${n}">${n}</button>`).join('')}</div>
+    <label>メモ（任意）<textarea id="td_memo" maxlength="1000" placeholder="候補の病院、持ち物、期限など">${esc(x?.memo || '')}</textarea></label>
+    ${x?.done ? `<p class="note small">完了：${whenBy(x.done.t, x.done.by)}</p>` : ''}
+    ${x ? `<p class="note small">追加：${whenBy(x.t, x.by)}</p>` : ''}
+    <div class="btns">${x ? '<button class="danger" id="td_del">削除</button>' : ''}<button class="ghost" id="td_cancel">やめる</button><button class="primary" id="td_save">保存</button></div>`);
+  $('sheet').querySelectorAll('[data-td-name]').forEach(b => b.onclick = () => { $('td_text').value = b.dataset.tdName; });
+  $('td_cancel').onclick = closeSheet;
+  $('td_save').onclick = () => {
+    const text = $('td_text').value.trim();
+    if(!text){ toast('やることを入れてね'); return; }
+    saveTodoField(`todos.${tid}`, {
+      text: text.slice(0, 60), memo: $('td_memo').value.trim().slice(0, 1000),
+      t: x?.t || Date.now(), by: x?.by || S.user.uid, done: x?.done || null
+    });
+    closeSheet();
+    toast(x ? '更新しました ✓' : 'やることを追加しました ✓');
+  };
+  if($('td_del')) $('td_del').onclick = () => {
+    if(!confirm(`「${x.text}」を削除しますか？（家族全員の画面から消えます）`)) return;
+    saveTodoField(`todos.${tid}`, deleteField());
+    closeSheet();
+    toast('削除しました');
+  };
+  if(!x) setTimeout(() => $('td_text')?.focus(), 50);
+}
+
 /* ---------- 家族のメモ（ずっと残しておくメモ） ---------- */
 // 例：ミルクの作り方、病院の電話番号、健診で聞きたいこと。家族の情報に保存して共有
 let notesOpen = false;
@@ -2064,7 +2152,7 @@ async function leaveFamily(){
     stopListeners();
     await deleteDoc(doc(fs, 'families', fid, 'members', S.user.uid));
     await setDoc(doc(fs, 'users', S.user.uid), { familyId: null });
-    S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.diaperBrands = null; S.diaperBrand = ''; S.ready = false;
+    S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.todos = {}; S.diaperBrands = null; S.diaperBrand = ''; S.ready = false;
     renderOnboard();
     showScreen('onboard');
     toast('家族から抜けました');
