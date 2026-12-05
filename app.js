@@ -481,10 +481,7 @@ function renderToday(){
          ['milk', 'var(--g-feed)', ICON.feed, 'ミルク'],
          ['sleep', 'var(--g-sleep)', ongoing ? ICON.wake : ICON.sleep, ongoing ? '起きた' : '寝た'],
          ['diaper', 'var(--g-diaper)', ICON.diaper, 'おむつ'],
-         ['temp', 'var(--g-temp)', ICON.temp, '体温'],
-         ['bath', 'var(--g-bath)', ICON.bath, '沐浴'],
-         ['paci', 'var(--g-paci)', ICON.paci, paciOn() ? '使用中' : 'おしゃぶり'],
-         ['memo', 'var(--g-memo)', ICON.memo, 'メモ']]
+         ['paci', 'var(--g-paci)', ICON.paci, paciOn() ? '使用中' : 'おしゃぶり']]
         .map(([k, g, ic, l]) => `<button class="mini" data-act="${k}" style="background:${g}" tabindex="-1">${ic}<span>${l}</span></button>`).join('')}
     </div>
     <button class="brand-pill" id="brandPill">${ICON.diaper}<span>${S.diaperBrand ? `おむつ：<b>${esc(S.diaperBrand)}</b>` : '使っているおむつを選ぶ（比較用）'}</span><i>変更 ›</i></button>
