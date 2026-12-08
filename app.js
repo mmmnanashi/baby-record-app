@@ -127,6 +127,8 @@ const S = {
 };
 let view = 'today';
 let rangeDays = 7;
+let statMode = 'range';          // 'range'（7/14/30日）か 'month'（月ごと）
+let statMonth = '';              // 'YYYY-MM'
 let F = null;
 
 /* ---------- 画面の出し分け ---------- */
@@ -367,8 +369,9 @@ function startFamily(fid){
     if(S.ready && view === 'set') render();
   }, onErr));
 
-  // 分析で使う直近31日ぶんを購読
+  // 分析で使う直近31日ぶんを購読（それより前は、見るときだけ読み込む）
   const since = startOfDay(Date.now()) - 31 * DAY;
+  S.since = since; S.arch = {}; S.archMonths = new Set();
   const q = query(collection(fs, 'families', fid, 'events'), where('t', '>=', since), orderBy('t'));
   S.unsubs.push(onSnapshot(q, snap => {
     S.events = snap.docs.map(d => fromStored({ ...d.data(), id: d.id }));
@@ -377,6 +380,29 @@ function startFamily(fid){
 }
 
 const eventsCol = () => collection(fs, 'families', S.familyId, 'events');
+
+/* ---------- 過去の記録（30日より前）は、見るときだけ月ごとに読み込む ---------- */
+const monthKey = t => { const d = new Date(t); return d.getFullYear() + '-' + pad(d.getMonth() + 1); };
+const monthStart = k => new Date(k + '-01T00:00').getTime();
+const monthEnd = k => { const d = new Date(k + '-01T00:00'); d.setMonth(d.getMonth() + 1); return d.getTime(); };
+async function ensureMonth(k){
+  if(!S.arch) { S.arch = {}; S.archMonths = new Set(); }
+  const a = monthStart(k), b = Math.min(monthEnd(k), S.since || Date.now());
+  if(a >= b || S.archMonths.has(k)) return;
+  const snap = await getDocs(query(eventsCol(), where('t', '>=', a), where('t', '<', b), orderBy('t')));
+  snap.docs.forEach(d => { S.arch[d.id] = fromStored({ ...d.data(), id: d.id }); });
+  S.archMonths.add(k);
+}
+// 過去の記録も含めて描くときだけ、S.events に一時的に足す（描き終わったら元に戻す）
+function withAll(fn){
+  const saved = S.events;
+  const ids = new Set(saved.map(e => e.id));
+  const extra = Object.values(S.arch || {}).filter(e => !ids.has(e.id));
+  if(!extra.length) return fn();
+  S.events = [...extra, ...saved].sort((a, b) => a.t - b.t);
+  try{ return fn(); } finally { S.events = saved; }
+}
+const findEv = id => S.events.find(x => x.id === id) || (S.arch && S.arch[id]) || null;
 
 // 書き込みは待たずに画面へ反映（オフラインでも記録でき、つながったら同期される）
 // 沐浴は、Firebaseのルールを変えなくても保存できるよう「メモ（kind: bath）」として保存し、読むときに沐浴に戻す
@@ -387,6 +413,7 @@ function toStored(data){
   return data;
 }
 function putEvent(ev){
+  if(S.arch && (S.arch[ev.id] || (S.since && ev.t < S.since))) S.arch[ev.id] = { ...ev };
   const data = toStored({ ...ev });
   delete data.id;
   delete data.updatedAt;
@@ -398,6 +425,7 @@ function putEvent(ev){
   });
 }
 function removeEvent(id){
+  if(S.arch) delete S.arch[id];
   deleteDoc(doc(eventsCol(), id)).catch(e => { console.error(e); toast('削除に失敗しました'); });
 }
 
@@ -1443,7 +1471,7 @@ document.addEventListener('click', e => {
 
 function openForm(type, id, preset = {}){
   const returnDay = preset.returnDay || null;
-  const ev = id ? S.events.find(x => x.id === id) : null;
+  const ev = id ? findEv(id) : null;
   if(ev) type = ev.type;
   const e = ev || {};
   F = {type, id: e.id || null, by: e.by || null, sub: e.sub || preset.sub || ({feed:'母乳', diaper:'おしっこ'}[type] || null),
@@ -1624,8 +1652,18 @@ function dayRailInner(s){
   return segs + fd;
 }
 function openDay(s){
+  const k = monthKey(s);
+  if(S.since && s < S.since && !(S.archMonths && S.archMonths.has(k))){
+    openSheet('<div class="loading" style="padding:40px 0"><span></span><span></span><span></span></div><p class="note center">過去の記録を読み込んでいます…</p>');
+    ensureMonth(k).then(() => openDay(s)).catch(e => { console.error(e); toast('読み込めませんでした（通信を確認してね）'); closeSheet(); });
+    return;
+  }
+  withAll(() => openDayInner(s));
+}
+function openDayInner(s){
   const today = startOfDay(Date.now());
-  const minDay = startOfDay(today - 30 * DAY);
+  const birth = S.baby.birth ? new Date(S.baby.birth + 'T00:00').getTime() : null;
+  const minDay = startOfDay(birth && birth < today ? birth : today - 3 * 365 * DAY);
   const L = S.events.filter(e => e.t >= s && e.t < s + DAY);
   const feeds = L.filter(e => e.type === 'feed');
   const milkN = feeds.filter(isMilk).length;
@@ -1665,13 +1703,59 @@ function openDay(s){
 }
 
 /* ---------- 分析 ---------- */
+function rangeLabel(){
+  if(statMode !== 'month') return `${rangeDays}日間`;
+  const [y, m] = statMonth.split('-').map(Number);
+  return `${y !== new Date().getFullYear() ? y + '年' : ''}${m}月`;
+}
 function renderStats(){
+  if(statMode === 'month'){
+    if(!statMonth) statMonth = monthKey(Date.now());
+    if(S.since && monthStart(statMonth) < S.since && !(S.archMonths && S.archMonths.has(statMonth))){
+      $('v-stats').innerHTML = `${rangeBarHTML()}<div class="card"><div class="loading" style="padding:30px 0"><span></span><span></span><span></span></div><p class="note center">${rangeLabel()}の記録を読み込んでいます…</p></div>`;
+      bindRangeBar();
+      const want = statMonth;
+      ensureMonth(want).then(() => { if(view === 'stats' && statMode === 'month' && statMonth === want) render(); })
+        .catch(e => { console.error(e); toast('読み込めませんでした（通信を確認してね）'); });
+      return;
+    }
+    return withAll(renderStatsInner);
+  }
+  renderStatsInner();
+}
+function rangeBarHTML(){
+  const cur = monthKey(Date.now());
+  return `<div class="range">${[7, 14, 30].map(n => `<button class="${statMode === 'range' && n === rangeDays ? 'on' : ''}" data-range="${n}">${n}日間</button>`).join('')}
+      <button class="${statMode === 'month' ? 'on' : ''}" data-range="month">月ごと</button></div>
+    ${statMode === 'month' ? `<div class="month-nav">
+      <button class="day-nav" id="m_prev" aria-label="前の月">‹</button>
+      <b>${statMonth.replace('-', '年').replace(/年0?/, '年')}月</b>
+      <button class="day-nav" id="m_next" ${statMonth >= cur ? 'disabled' : ''} aria-label="次の月">›</button>
+    </div>` : ''}`;
+}
+function bindRangeBar(){
+  $('v-stats').querySelectorAll('[data-range]').forEach(b => b.onclick = () => {
+    if(b.dataset.range === 'month'){ statMode = 'month'; if(!statMonth) statMonth = monthKey(Date.now()); }
+    else { statMode = 'range'; rangeDays = +b.dataset.range; }
+    render();
+  });
+  const shift = n => { const d = new Date(monthStart(statMonth)); d.setMonth(d.getMonth() + n); statMonth = monthKey(d.getTime()); render(); };
+  if($('m_prev')) $('m_prev').onclick = () => shift(-1);
+  if($('m_next') && !$('m_next').disabled) $('m_next').onclick = () => shift(1);
+}
+function renderStatsInner(){
   const today = startOfDay(Date.now());
   const days = [];
-  for(let i = rangeDays - 1; i >= 0; i--){
-    const d = new Date(today); d.setDate(d.getDate() - i); days.push(d.getTime());
+  if(statMode === 'month'){
+    const end = Math.min(monthEnd(statMonth), today + DAY);
+    for(let t = monthStart(statMonth); t < end; t = addDays(t, 1)) days.push(t);
+  } else {
+    for(let i = rangeDays - 1; i >= 0; i--){
+      const d = new Date(today); d.setDate(d.getDate() - i); days.push(d.getTime());
+    }
   }
-  const lbl = s => { const d = new Date(s); return rangeDays > 14 ? String(d.getDate()) : (d.getMonth()+1) + '/' + d.getDate(); };
+  const many = days.length > 14;
+  const lbl = s => { const d = new Date(s); return many ? String(d.getDate()) : (d.getMonth()+1) + '/' + d.getDate(); };
   const rows = days.map(s => {
     const L = S.events.filter(e => e.t >= s && e.t < s + DAY);
     const feeds = L.filter(e => e.type === 'feed');
@@ -1687,23 +1771,25 @@ function renderStats(){
   });
 
   const start = rows[0].s;
+  const rangeEnd = rows[rows.length - 1].s + DAY;
   const n = rows.length;
   const sumOf = k => rows.reduce((a,r) => a + r[k], 0);
-  const inRange = S.events.filter(e => e.t >= start);
+  const inRange = S.events.filter(e => e.t >= start && e.t < rangeEnd);
   const gMilk = avgGapOf(inRange.filter(isMilk).map(e => e.t));
   const gBreast = avgGapOf(inRange.filter(isBreast).map(e => e.t));
   const nMilk = inRange.filter(isMilk).length, nBreast = inRange.filter(isBreast).length;
   const gapCard = (gMilk || !gBreast)
     ? `<div class="stat"><div class="k">ミルクの平均間隔</div><div class="v">${gMilk ? durTxt(gMilk.avg) : '—'}</div><div class="d">${gBreast ? '母乳 ' + durTxt(gBreast.avg) : (gMilk ? gMilk.n + 1 + '回のミルクから' : '記録が2回以上で表示')}</div></div>`
     : `<div class="stat"><div class="k">母乳の平均間隔</div><div class="v">${durTxt(gBreast.avg)}</div><div class="d">${gBreast.n + 1}回の母乳から</div></div>`;
-  const sleeps = S.events.filter(e => e.type === 'sleep' && e.t >= start);
+  const sleeps = S.events.filter(e => e.type === 'sleep' && e.t >= start && e.t < rangeEnd);
   const longest = sleeps.length ? Math.max(...sleeps.map(sleepDur)) : 0;
 
   const railHTML = r => `<button class="rail-row day-link" data-day="${r.s}"><span class="d">${r.label}</span><div class="rail">${dayRailInner(r.s)}</div><span class="go">›</span></button>`;
 
   $('v-stats').innerHTML = `
-    ${adviceHTML()}
-    <div class="range">${[7,14,30].map(n => `<button class="${n === rangeDays ? 'on' : ''}" data-range="${n}">${n}日間</button>`).join('')}</div>
+    ${statMode === 'month' ? '' : adviceHTML()}
+    ${rangeBarHTML()}
+    ${statMode === 'month' ? '<p class="note small month-note">アドバイスは「7日間・14日間・30日間」の表示で、直近の記録から出しています。</p>' : ''}
     <div class="stats">
       <div class="stat"><div class="k">1日あたりの授乳</div><div class="v">${(sumOf('feeds')/n).toFixed(1)}<small>回</small></div><div class="d">母乳とミルクを続けたら1回</div></div>
       ${gapCard}
@@ -1716,8 +1802,8 @@ function renderStats(){
     ${S.events.some(e => e.type === 'paci') ? barsHTML(ICON.paci, 'おしゃぶりの時間（時間/日）', rows, 'paci', 'var(--paci)', v => r1(v)) : ''}
     ${barsHTML(ICON.diaper, 'おむつ回数（回/日）', rows, 'diaper', 'var(--diaper)', v => v)}
     ${barsHTML(ICON.diaper, 'うんち回数（回/日）', rows, 'poop', 'var(--poop)', v => v)}
-    ${stoolColorHTML(start)}
-    ${diaperCompareHTML(start)}
+    ${stoolColorHTML(start, rangeEnd)}
+    ${diaperCompareHTML(start, rangeEnd)}
     <div class="card">
       <h3>1日の流れ</h3>
       <p class="note small">日付をタップすると、その日の記録をくわしく見られます</p>
@@ -1726,15 +1812,15 @@ function renderStats(){
       <div class="legend"><span><i style="background:var(--sleep)"></i>睡眠</span><span><i style="background:var(--feed)"></i>ミルク</span><span><i style="background:var(--breast)"></i>母乳</span></div>
     </div>
   `;
-  $('v-stats').querySelectorAll('[data-range]').forEach(b => b.onclick = () => { rangeDays = +b.dataset.range; render(); });
+  bindRangeBar();
   $('v-stats').querySelectorAll('[data-day]').forEach(b => b.onclick = () => openDay(+b.dataset.day));
 }
 // おむつ比較（ブランドごと）。気になった点は、そのとき外したおむつ＝使っていたブランドのこととして数える
-function diaperCompareHTML(start){
-  const all = S.events.filter(e => e.type === 'diaper').sort((a, b) => a.t - b.t);
+function diaperCompareHTML(start, end = Infinity){
+  const all = S.events.filter(e => e.type === 'diaper' && e.t < end).sort((a, b) => a.t - b.t);
   const inR = all.filter(e => e.t >= start);
   const brands = [...new Set(inR.filter(e => e.brand).map(e => e.brand))];
-  const head = `<h3 class="h-ic"><span>${ICON.diaper}</span>おむつ比較（${rangeDays}日間）</h3>`;
+  const head = `<h3 class="h-ic"><span>${ICON.diaper}</span>おむつ比較（${rangeLabel()}）</h3>`;
   if(!brands.length) return `<div class="card">${head}<p class="note">今日の画面の「使っているおむつを選ぶ」でブランドを選ぶと、おむつの記録に自動でブランドが付いて、ここで比べられます。</p></div>`;
   const nightH = h => h >= 20 || h < 4;
   const st = brands.map(b => {
@@ -1794,8 +1880,8 @@ function diaperCompareHTML(start){
 }
 
 // うんちの色と状態の内訳（選んだ期間）
-function stoolColorHTML(start){
-  const poops = S.events.filter(e => isPoop(e) && e.t >= start);
+function stoolColorHTML(start, end = Infinity){
+  const poops = S.events.filter(e => isPoop(e) && e.t >= start && e.t < end);
   const withC = poops.filter(e => stoolOf(e.color));
   let body;
   if(!poops.length){
@@ -1824,7 +1910,7 @@ function stoolColorHTML(start){
   }
   const en = poops.filter(e => e.enema).length;
   const howH = en ? `<div class="lbl">出し方</div><div class="chips"><span class="chip">自力 <b>${poops.length - en}</b></span><span class="chip chip-e">浣腸 <b>${en}</b></span></div>` : '';
-  return `<div class="card"><h3 class="h-ic"><span>${ICON.diaper}</span>うんちの色（${rangeDays}日間）</h3>${body}${howH}</div>`;
+  return `<div class="card"><h3 class="h-ic"><span>${ICON.diaper}</span>うんちの色（${rangeLabel()}）</h3>${body}${howH}</div>`;
 }
 function barsHTML(icon, title, rows, key, color, fmt){
   const max = Math.max(1, ...rows.map(r => r[key]));
@@ -2063,8 +2149,10 @@ function renderSet(){
       <div class="btns"><button class="ghost" id="s_mesave">呼び名を保存</button></div>
     </div>
     <div class="card"><h3>データ</h3>
-      <button class="linkbtn" id="s_export">バックアップを書き出す（JSON）</button>
-      <button class="linkbtn" id="s_import">バックアップから読み込む</button>
+      <p class="note">記録は期間の制限なく保存されています。手元にも残しておきたいときは、ここから書き出せます。</p>
+      <button class="linkbtn" id="s_csv">📊 表として書き出す（CSV）<small>ExcelやGoogleスプレッドシートで開けます。見返す用に</small></button>
+      <button class="linkbtn" id="s_export">💾 バックアップを書き出す（JSON）<small>メモ・予定・やることも含めて全部。アプリに読み込み直す用</small></button>
+      <button class="linkbtn" id="s_import">📥 バックアップから読み込む</button>
     </div>
     <div class="card"><h3>夜間モード</h3>
       <p class="note">夜はまぶしくない暗い画面になります（この端末だけの設定）。</p>
@@ -2080,6 +2168,7 @@ function renderSet(){
   $('s_invite').onclick = invite;
   $('s_mesave').onclick = saveMyName;
   $('s_export').onclick = exportData;
+  $('s_csv').onclick = exportCSV;
   $('s_import').onclick = () => $('importFile').click();
   $('s_logout').onclick = () => signOut(auth);
   $('s_leave').onclick = leaveFamily;
@@ -2160,16 +2249,68 @@ async function leaveFamily(){
 }
 
 /* ---------- バックアップ ---------- */
+const fileDate = () => dateKey(Date.now());
+function download(name, text, type){
+  const blob = new Blob([text], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+async function allEventsFromServer(){
+  const snap = await getDocs(eventsCol());
+  return snap.docs.map(d => { const x = d.data(); delete x.updatedAt; return { ...x, id: d.id }; }).sort((a, b) => a.t - b.t);
+}
+// バックアップ（JSON）：記録に加えて、家族のメモ・予定・やること・ミルトン・おむつのブランドも入れる
 async function exportData(){
   try{
-    const snap = await getDocs(eventsCol());
-    const events = snap.docs.map(d => { const x = d.data(); delete x.updatedAt; return { ...x, id: d.id }; })
-      .sort((a,b) => a.t - b.t);
-    const blob = new Blob([JSON.stringify({ baby: S.baby, events }, null, 2)], {type:'application/json'});
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `babylog_${new Date().toISOString().slice(0,10)}.json`;
-    a.click();
+    toast('書き出し中…');
+    const events = await allEventsFromServer();
+    const data = {
+      app: 'babylog', version: 2, exportedAt: new Date().toISOString(),
+      baby: S.baby, events,
+      family: { notes: S.notes || {}, tasks: S.tasks || {}, todos: S.todos || {}, milton: S.milton || null,
+                diaperBrands: S.diaperBrands || null, diaperBrand: S.diaperBrand || '' }
+    };
+    download(`babylog_${fileDate()}.json`, JSON.stringify(data, null, 2), 'application/json');
+    toast(`${events.length}件の記録を書き出しました ✓`);
+  }catch(e){
+    console.error(e);
+    toast('書き出せませんでした');
+  }
+}
+// 表（CSV）：ExcelやGoogleスプレッドシートで開ける形。文字化けしないよう先頭にBOMを付ける
+async function exportCSV(){
+  try{
+    toast('書き出し中…');
+    const evs = (await allEventsFromServer()).map(fromStored);
+    const ymd = t => { const d = new Date(t); return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`; };
+    const endTxt = e => e.end ? (startOfDay(e.end) === startOfDay(e.t) ? hm(e.end) : `${ymd(e.end)} ${hm(e.end)}`) : '';
+    const typeTxt = e => e.type === 'feed' ? (e.sub === 'ミルク' ? 'ミルク' : '母乳') : (TYPES[e.type]?.label || e.type);
+    const contentTxt = e => {
+      if(e.type === 'diaper') return e.sub || '';
+      if(e.type === 'feed' && e.sub !== 'ミルク') return e.side || '';
+      if((e.type === 'sleep' || e.type === 'paci') && !e.end) return '記録中';
+      return '';
+    };
+    const minutes = e => (e.type === 'sleep' || e.type === 'paci') && e.end ? Math.round((e.end - e.t) / MIN)
+      : (e.type === 'feed' && e.sub !== 'ミルク' && e.amount) ? e.amount : '';
+    const head = ['日付', '時刻', '種類', '内容', '終了時刻', '時間(分)', 'ミルク量(ml)', '左(分)', '右(分)', 'うんちの色(便色カード)', 'うんちの状態', '出し方', 'おむつのブランド', '気になったこと', '体温(℃)', 'メモ', '記録した人'];
+    const rows = evs.map(e => [
+      ymd(e.t), hm(e.t), typeTxt(e), contentTxt(e), endTxt(e), minutes(e),
+      e.type === 'feed' && e.sub === 'ミルク' ? (e.amount ?? '') : '',
+      e.lSec ? f1(e.lSec / 60) : '', e.rSec ? f1(e.rSec / 60) : '',
+      stoolOf(e.color) ? `${e.color}番（${stoolOf(e.color)[2]}）` : '',
+      e.stool || '', isPoop(e) ? (e.enema ? '浣腸' : '自力') : '',
+      e.brand || '', DFLAGS.filter(([k]) => e[k]).map(([, l]) => l).join('・'),
+      e.type === 'temp' ? (e.value ?? '') : '', e.memo || '', whoName(e.by)
+    ]);
+    const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const csv = '﻿' + [head, ...rows].map(r => r.map(cell).join(',')).join('\r\n');
+    download(`babylog_${fileDate()}.csv`, csv, 'text/csv;charset=utf-8');
+    toast(`${evs.length}件の記録を書き出しました ✓`);
   }catch(e){
     console.error(e);
     toast('書き出せませんでした');
@@ -2199,10 +2340,25 @@ $('importFile').addEventListener('change', async e => {
   try{
     const d = JSON.parse(await f.text());
     if(!Array.isArray(d.events)) throw new Error('invalid');
-    if(!confirm(`${d.events.length}件の記録を家族のノートに追加します。同じ記録は上書きされます。よろしいですか？`)) return;
+    const fam = d.family && typeof d.family === 'object' ? d.family : null;
+    const cnt = k => fam && fam[k] && typeof fam[k] === 'object' ? Object.keys(fam[k]).length : 0;
+    const extra = fam ? `\n家族のメモ${cnt('notes')}件・予定${cnt('tasks')}件・やること${cnt('todos')}件も、今ないものだけ追加します。` : '';
+    if(!confirm(`${d.events.length}件の記録を家族のノートに追加します。同じ記録は上書きされます。${extra}\nよろしいですか？`)) return;
     toast('読み込み中…');
     const n = await writeEvents(d.events);
-    if(d.baby && !S.baby.name && !S.baby.birth) await updateDoc(doc(fs, 'families', S.familyId), { baby: d.baby });
+    const up = {};
+    if(d.baby && !S.baby.name && !S.baby.birth) up.baby = d.baby;
+    if(fam){
+      for(const k of ['notes', 'tasks', 'todos']){
+        const cur = S[k] || {};
+        if(fam[k] && typeof fam[k] === 'object') for(const [id, v] of Object.entries(fam[k])) if(!cur[id] && v && typeof v === 'object') up[`${k}.${id}`] = v;
+      }
+      if(!S.milton && fam.milton && typeof fam.milton.t === 'number') up.milton = fam.milton;
+      if(!S.diaperBrands && Array.isArray(fam.diaperBrands)) up.diaperBrands = fam.diaperBrands.filter(x => typeof x === 'string').slice(0, 30);
+      if(!S.diaperBrand && typeof fam.diaperBrand === 'string' && fam.diaperBrand) up.diaperBrand = fam.diaperBrand;
+    }
+    if(Object.keys(up).length) await updateDoc(doc(fs, 'families', S.familyId), up);
+    if(S.arch){ S.arch = {}; S.archMonths = new Set(); }   // 過去の記録は読み込み直す
     toast(`${n}件 読み込みました ✓`);
   }catch(err){
     console.error(err);
