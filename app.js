@@ -102,6 +102,13 @@ function ratioBarHTML(b, m, big){
     ${b ? `<i class="rb" style="width:${pb}%">${pb >= 18 ? '母乳 ' + pb + '%' : ''}</i>` : ''}${m ? `<i class="rm" style="width:${pm}%">${pm >= 18 ? 'ミルク ' + pm + '%' : ''}</i>` : ''}
   </div>`;
 }
+// 今日の画面用の小さい割合バー（数字だけ）
+function miniRatioHTML(b, m){
+  const n = b + m; if(!n) return '';
+  const pb = Math.round(b / n * 100), pm = 100 - pb;
+  return `<div class="ratio rsmall" title="母乳${pb}% ミルク${pm}%">${b ? `<i class="rb" style="width:${pb}%">${pb >= 25 ? pb + '%' : ''}</i>` : ''}${m ? `<i class="rm" style="width:${pm}%">${pm >= 25 ? pm + '%' : ''}</i>` : ''}</div>
+    <div class="ratio-cap">母乳 ${pb}% ・ ミルク ${pm}%</div>`;
+}
 const whichMore = (b, m) => !b && !m ? '' : b > m ? '母乳が多め' : m > b ? 'ミルクが多め' : '同じくらい';
 function avgGapOf(times){
   const g = [];
@@ -529,7 +536,7 @@ function renderToday(){
     ${notesHTML()}
     ${miltonHTML()}
     <div class="stats">
-      <div class="stat"><div class="k">今日の授乳</div><div class="v">${feedSessions(list).length}<small>回</small></div><div class="d">ミルク${todayMilk}回 ${milk}ml ・ 母乳${todayBreast}回</div></div>
+      <div class="stat"><div class="k">今日の授乳</div><div class="v">${feedSessions(list).length}<small>回</small></div><div class="d">ミルク${todayMilk}回 ${milk}ml ・ 母乳${todayBreast}回</div>${miniRatioHTML(todayBreast, todayMilk)}</div>
       <div class="stat"><div class="k">今日の睡眠</div><div class="v">${durTxt(sleepMs)}</div><div class="d">${sleeps.length}回</div>${paciTodayHTML(list)}</div>
       <div class="stat"><div class="k">今日のおむつ</div><div class="v">${diapers.length}<small>回</small></div><div class="d">おしっこ ${pee} ・ うんち ${poop}</div>${lastPoopHTML()}</div>
       <div class="stat"><div class="k">前回から</div>

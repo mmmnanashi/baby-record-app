@@ -507,8 +507,11 @@ body.mini-on .atoast{bottom:calc(var(--navh) + 72px)}
 /* 母乳とミルクの割合・いつもと比べて */
 .ratio{display:flex;height:22px;border-radius:11px;overflow:hidden;background:var(--bg);margin:6px 0 4px}
 .ratio.big{height:26px;border-radius:13px}
-.ratio i{display:flex;align-items:center;justify-content:center;font-style:normal;font-size:11px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden}
+.ratio i{display:flex;height:100%;flex:none;align-items:center;justify-content:center;font-style:normal;font-size:11px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden}
 .ratio .rb{background:var(--breast)} .ratio .rm{background:var(--feed)}
+.ratio.rsmall{height:14px;border-radius:7px;margin:6px 0 2px}
+.ratio.rsmall i{font-size:9.5px}
+.ratio-cap{font-size:10.5px;color:var(--sub)}
 .ratio-empty{font-size:12px;color:var(--sub);margin:4px 0}
 .ratio-tag{float:right;font-size:11px;color:var(--ink)}
 .ratio-sum{font-size:12.5px;margin:6px 0;line-height:1.7}
