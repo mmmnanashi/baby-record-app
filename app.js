@@ -92,6 +92,17 @@ function feedSessions(list){
   });
   return out;
 }
+// 母乳とミルクの割合（回数で比べる。母乳は飲んだ量が分からないため）
+const breastMin = e => e.lSec || e.rSec ? ((e.lSec || 0) + (e.rSec || 0)) / 60 : (e.amount || 0);
+function ratioBarHTML(b, m, big){
+  const n = b + m;
+  if(!n) return '<div class="ratio-empty">授乳の記録なし</div>';
+  const pb = Math.round(b / n * 100), pm = 100 - pb;
+  return `<div class="ratio${big ? ' big' : ''}">
+    ${b ? `<i class="rb" style="width:${pb}%">${pb >= 18 ? '母乳 ' + pb + '%' : ''}</i>` : ''}${m ? `<i class="rm" style="width:${pm}%">${pm >= 18 ? 'ミルク ' + pm + '%' : ''}</i>` : ''}
+  </div>`;
+}
+const whichMore = (b, m) => !b && !m ? '' : b > m ? '母乳が多め' : m > b ? 'ミルクが多め' : '同じくらい';
 function avgGapOf(times){
   const g = [];
   for(let i = 1; i < times.length; i++){ const x = times[i] - times[i-1]; if(x < 8 * HOUR) g.push(x); }
@@ -1652,10 +1663,11 @@ function dayRailInner(s){
   return segs + fd;
 }
 function openDay(s){
-  const k = monthKey(s);
-  if(S.since && s < S.since && !(S.archMonths && S.archMonths.has(k))){
+  const need = [...new Set([monthKey(s), monthKey(s - 9 * DAY)])]
+    .filter(k => S.since && monthStart(k) < S.since && !(S.archMonths && S.archMonths.has(k)));
+  if(need.length){
     openSheet('<div class="loading" style="padding:40px 0"><span></span><span></span><span></span></div><p class="note center">過去の記録を読み込んでいます…</p>');
-    ensureMonth(k).then(() => openDay(s)).catch(e => { console.error(e); toast('読み込めませんでした（通信を確認してね）'); closeSheet(); });
+    Promise.all(need.map(ensureMonth)).then(() => openDay(s)).catch(e => { console.error(e); toast('読み込めませんでした（通信を確認してね）'); closeSheet(); });
     return;
   }
   withAll(() => openDayInner(s));
@@ -1689,6 +1701,9 @@ function openDayInner(s){
       <div><span>おむつ</span><b>${diapers.length}回</b><small>おしっこ${pee} ・ うんち${poop}</small></div>
       <div><span>体温</span><b>${maxT !== null ? esc(maxT) + '℃' : '—'}</b><small>${temps.length ? '最高 ・ ' + temps.length + '回測定' : '測定なし'}</small></div>
     </div>
+    <div class="lbl">母乳とミルクの割合（回数）<b class="ratio-tag">${whichMore(feeds.length - milkN, milkN)}</b></div>
+    ${ratioBarHTML(feeds.length - milkN, milkN, true)}
+    ${compareHTML(s)}
     <div class="rail-row"><div class="axis"><span>0時</span><span>6時</span><span>12時</span><span>18時</span><span>24時</span></div></div>
     <div class="rail big">${dayRailInner(s)}</div>
     <div class="lbl">この日の記録（${L.length}件）</div>
@@ -1700,6 +1715,108 @@ function openDayInner(s){
   if(s > minDay) $('d_prev').onclick = () => { const p = new Date(s); p.setDate(p.getDate() - 1); openDay(startOfDay(p.getTime())); };
   if(s < today) $('d_next').onclick = () => { const n = new Date(s); n.setDate(n.getDate() + 1); openDay(startOfDay(n.getTime())); };
   $('sheet').querySelectorAll('[data-ev]').forEach(li => li.onclick = () => openForm(null, li.dataset.ev, { returnDay: s }));
+}
+
+/* ---------- いつもと比べて（1日の記録） ---------- */
+// その日を、前日と「その前の7日（記録がある日）の平均」と比べる。今日は、今の時刻までどうしで比べる
+function dayMetrics(d, len){
+  const a = d, b = d + len;
+  const L = S.events.filter(e => e.t >= a && e.t < b);
+  const feeds = L.filter(e => e.type === 'feed');
+  // 前の日から続いている睡眠・おしゃぶりも、この時間に入るぶんだけ数える
+  const clip = e => Math.max(0, Math.min(e.end ?? Date.now(), b) - Math.max(e.t, a));
+  const sleeps = S.events.filter(e => e.type === 'sleep' && e.t < b && (e.end ?? Date.now()) > a);
+  const temps = L.filter(e => e.type === 'temp' && typeof e.value === 'number').map(e => e.value);
+  return {
+    any: L.length > 0,
+    feeds: feedSessions(L).length,
+    breast: feeds.filter(isBreast).length,
+    breastMin: feeds.filter(isBreast).reduce((x, e) => x + breastMin(e), 0),
+    milk: feeds.filter(isMilk).length,
+    ml: feeds.filter(isMilk).reduce((x, e) => x + (e.amount || 0), 0),
+    sleep: sleeps.reduce((x, e) => x + clip(e), 0),
+    longest: sleeps.length ? Math.max(...sleeps.map(clip)) : 0,
+    pee: L.filter(e => e.type === 'diaper' && (e.sub === 'おしっこ' || e.sub === '両方')).length,
+    poop: L.filter(isPoop).length,
+    bath: L.filter(e => e.type === 'bath').length,
+    paci: S.events.filter(e => e.type === 'paci' && e.t < b && (e.end ?? Date.now()) > a).reduce((x, e) => x + clip(e), 0),
+    temp: temps.length ? Math.max(...temps) : null,
+    memos: L.filter(e => e.type === 'memo' && e.memo)
+  };
+}
+function compareHTML(s){
+  const today = startOfDay(Date.now());
+  const isToday = s === today;
+  const len = isToday ? Math.max(HOUR, Date.now() - s) : DAY;
+  const cur = dayMetrics(s, len), prev = dayMetrics(addDays(s, -1), DAY);
+  const base = [], baseDay = [];
+  for(let i = 2; i <= 8; i++){
+    const m = dayMetrics(addDays(s, -i), DAY); if(!m.any) continue;
+    baseDay.push(m); base.push(isToday ? dayMetrics(addDays(s, -i), len) : m);
+  }
+  if(base.length < 2 || !cur.any) return '';
+  const avgOf = (B, k) => B.reduce((x, m) => x + (m[k] || 0), 0) / B.length;
+  const avg = k => avgOf(base, k), avgD = k => avgOf(baseDay, k);
+  const tAvgOf = B => { const t = B.filter(m => m.temp !== null); return t.length ? t.reduce((x, m) => x + m.temp, 0) / t.length : null; };
+  const tAvg = tAvgOf(base), tAvgD = tAvgOf(baseDay);
+  const notable = [];
+  const rows = [
+    ['授乳', 'feeds', v => f1(v) + '回', 1],
+    ['母乳', 'breast', v => f1(v) + '回', 1],
+    ['ミルク', 'milk', v => f1(v) + '回', 1],
+    ['ミルク量', 'ml', v => Math.round(v) + 'ml', 40],
+    ['睡眠', 'sleep', v => f1(v / HOUR) + '時間', 1.5 * HOUR],
+    ['最長の睡眠', 'longest', v => f1(v / HOUR) + '時間', HOUR],
+    ['おしっこ', 'pee', v => f1(v) + '回', 2],
+    ['うんち', 'poop', v => f1(v) + '回', 1],
+    ['沐浴', 'bath', v => f1(v) + '回', 1],
+    ['おしゃぶり', 'paci', v => Math.round(v / MIN) + '分', 30 * MIN]
+  ].filter(([, k]) => cur[k] || prev[k] || avg(k) || avgD(k)).map(([label, k, fmt, minDiff]) => {
+    const a = avg(k), ad = avgD(k), d = cur[k] - a, dp = prev[k] - ad;
+    const sig = (x, base) => Math.abs(x) >= minDiff && Math.abs(x) >= base * 0.3;
+    const mark = (x, base) => sig(x, base) ? (x > 0 ? '<em class="up">↑</em>' : '<em class="dn">↓</em>') : '';
+    const me = isToday ? '今日' : 'この日', w = x => x > 0 ? '多め' : '少なめ';
+    if(sig(d, a) && sig(dp, ad) && (d > 0) === (dp > 0)) notable.push(`${me}も前日も、${label}が<b>${w(d)}</b>`);
+    else {
+      if(sig(d, a)) notable.push(`${me}は${label}が<b>${w(d)}</b>`);
+      if(sig(dp, ad)) notable.push(`前日は${label}が<b>${w(dp)}</b>`);
+    }
+    return isToday
+      ? `<tr><th>${label}</th><td>${fmt(cur[k])}${mark(d, a)}</td><td class="avg">${fmt(a)}</td><td class="sep">${fmt(prev[k])}${mark(dp, ad)}</td><td class="avg">${fmt(ad)}</td></tr>`
+      : `<tr><th>${label}</th><td>${fmt(cur[k])}${mark(d, a)}</td><td>${fmt(prev[k])}${mark(dp, ad)}</td><td class="avg">${fmt(a)}</td></tr>`;
+  });
+  if(cur.temp !== null || prev.temp !== null){
+    const tf = v => v === null ? '—' : v.toFixed(1) + '℃';
+    rows.push(isToday
+      ? `<tr><th>体温（最高）</th><td>${tf(cur.temp)}</td><td class="avg">${tf(tAvg)}</td><td class="sep">${tf(prev.temp)}</td><td class="avg">${tf(tAvgD)}</td></tr>`
+      : `<tr><th>体温（最高）</th><td>${tf(cur.temp)}</td><td>${tf(prev.temp)}</td><td class="avg">${tf(tAvg)}</td></tr>`);
+    if(cur.temp !== null && cur.temp >= 37.5) notable.push(`${isToday ? '今日' : 'この日'}は体温が${cur.temp.toFixed(1)}℃`);
+  }
+  // 自力のうんち：何日ぶりか、その間の浣腸
+  let poopNote = '';
+  const natural = S.events.filter(e => isPoop(e) && !e.enema && e.t >= s && e.t < s + DAY);
+  if(natural.length){
+    const before = S.events.filter(e => isPoop(e) && !e.enema && e.t < natural[0].t).pop();
+    if(before){
+      const gapD = Math.round((startOfDay(natural[0].t) - startOfDay(before.t)) / DAY);
+      const en = S.events.filter(e => isPoop(e) && e.enema && e.t > before.t && e.t < natural[0].t).length;
+      if(gapD >= 2) poopNote = `自力のうんちは<b>${gapD}日ぶり</b>${en ? `（その間に浣腸 ${en}回）` : ''}`;
+    } else {
+      const en = S.events.filter(e => isPoop(e) && e.enema && e.t < natural[0].t && e.t >= natural[0].t - 30 * DAY).length;
+      if(en) poopNote = `読み込んでいる記録の中では、<b>はじめての自力のうんち</b>です（それまでは浣腸 ${en}回）`;
+    }
+  }
+  const memos = [...prev.memos.map(e => ['前日', e]), ...cur.memos.map(e => [isToday ? '今日' : 'この日', e])];
+  return `<div class="cmp">
+    <div class="lbl">いつもと比べて</div>
+    ${poopNote ? `<p class="cmp-poop">💩 ${poopNote}</p>` : ''}
+    ${notable.length ? `<ul class="cmp-pts">${notable.slice(0, 10).map(t => `<li>${t}</li>`).join('')}</ul>` : '<p class="note small">いつもと大きく違うところはありませんでした</p>'}
+    <table class="cmp-t"><thead>${isToday
+      ? `<tr><th></th><th>今日<small>0時〜${hm(Date.now())}</small></th><th>いつも<small>同じ時刻まで</small></th><th class="sep">前日<small>1日</small></th><th>いつも<small>1日</small></th></tr>`
+      : `<tr><th></th><th>この日</th><th>前日</th><th>いつも</th></tr>`}</thead><tbody>${rows.join('')}</tbody></table>
+    ${memos.length ? `<div class="cmp-memo">${memos.map(([w, e]) => `<div><span>${w} ${hm(e.t)}</span>${esc(e.memo)}</div>`).join('')}</div>` : ''}
+    <p class="note small">「いつも」は、その前の7日のうち記録がある${base.length}日の平均。↑↓は3割以上ちがうところ。記録していないこと（おなかのマッサージ、抱っこの時間、部屋の温度など）は比べられません。</p>
+  </div>`;
 }
 
 /* ---------- 分析 ---------- */
@@ -1763,6 +1880,7 @@ function renderStatsInner(){
       s, label: lbl(s), L,
       feeds: feedSessions(L).length,
       ml: feeds.filter(e => e.sub === 'ミルク').reduce((a,e) => a + (e.amount || 0), 0),
+      nB: feeds.filter(isBreast).length, nM: feeds.filter(isMilk).length,
       sleep: L.filter(e => e.type === 'sleep').reduce((a,e) => a + sleepDur(e), 0) / HOUR,
       paci: L.filter(e => e.type === 'paci').reduce((a,e) => a + ((e.end ?? Date.now()) - e.t), 0) / HOUR,
       diaper: L.filter(e => e.type === 'diaper').length,
@@ -1797,6 +1915,7 @@ function renderStatsInner(){
       <div class="stat"><div class="k">最長の睡眠</div><div class="v">${longest ? durTxt(longest) : '—'}</div><div class="d">期間中の1回あたり</div></div>
     </div>
     ${barsHTML(ICON.feed, '授乳回数（回/日）', rows, 'feeds', 'var(--feed)', v => v)}
+    ${ratioCardHTML(rows)}
     ${barsHTML(ICON.feed, 'ミルク量（ml/日）', rows, 'ml', 'var(--feed)', v => v)}
     ${barsHTML(ICON.sleep, '睡眠時間（時間/日）', rows, 'sleep', 'var(--sleep)', v => r1(v))}
     ${S.events.some(e => e.type === 'paci') ? barsHTML(ICON.paci, 'おしゃぶりの時間（時間/日）', rows, 'paci', 'var(--paci)', v => r1(v)) : ''}
@@ -1814,6 +1933,37 @@ function renderStatsInner(){
   `;
   bindRangeBar();
   $('v-stats').querySelectorAll('[data-day]').forEach(b => b.onclick = () => openDay(+b.dataset.day));
+}
+function ratioCardHTML(rows){
+  const tb = rows.reduce((a, r) => a + r.nB, 0), tm = rows.reduce((a, r) => a + r.nM, 0);
+  if(!tb && !tm) return '';
+  const fed = rows.filter(r => r.nB + r.nM);
+  const moreB = fed.filter(r => r.nB > r.nM).length, moreM = fed.filter(r => r.nM > r.nB).length, same = fed.length - moreB - moreM;
+  // 前半と後半で、母乳の割合がどう変わったか
+  let trend = '';
+  if(fed.length >= 6){
+    const h = Math.floor(fed.length / 2);
+    const pct = L => { const b = L.reduce((a, r) => a + r.nB, 0), m = L.reduce((a, r) => a + r.nM, 0); return b + m ? b / (b + m) * 100 : 0; };
+    const p1 = pct(fed.slice(0, h)), p2 = pct(fed.slice(h));
+    if(Math.abs(p2 - p1) >= 10) trend = `前半 ${Math.round(p1)}% → 後半 ${Math.round(p2)}% と、母乳の割合が<b>${p2 > p1 ? '増えて' : '減って'}</b>います`;
+    else trend = `前半 ${Math.round(p1)}% → 後半 ${Math.round(p2)}% と、母乳の割合は大きく変わっていません`;
+  }
+  const cols = rows.map(r => {
+    const n = r.nB + r.nM, pb = n ? r.nB / n * 100 : 0;
+    return `<div class="col" data-day="${r.s}">
+      <div class="val">${n && rows.length <= 14 ? Math.round(pb) : ''}</div>
+      <div class="plot rplot">${n ? `<div class="rs-m" style="height:${100 - pb}%"></div><div class="rs-b" style="height:${pb}%"></div>` : ''}</div>
+      <div class="lb">${r.label}</div>
+    </div>`;
+  }).join('');
+  return `<div class="card"><h3 class="h-ic"><span>${ICON.breast}</span>母乳とミルクの割合</h3>
+    ${ratioBarHTML(tb, tm, true)}
+    <p class="ratio-sum">期間全体で 母乳 ${tb}回 ・ ミルク ${tm}回<br>母乳が多い日 <b>${moreB}日</b> ・ ミルクが多い日 <b>${moreM}日</b>${same ? ` ・ 同じ ${same}日` : ''}</p>
+    ${trend ? `<p class="note small">${trend}</p>` : ''}
+    <div class="bars rbars">${cols}</div>
+    <div class="legend"><span><i style="background:var(--breast)"></i>母乳</span><span><i style="background:var(--feed)"></i>ミルク</span>${rows.length <= 14 ? '<span>上の数字は母乳の割合（%）</span>' : ''}</div>
+    <p class="note small">母乳は飲んだ量が分からないので、回数で比べています。日付をタップすると、その日のくわしい記録が見られます。</p>
+  </div>`;
 }
 // おむつ比較（ブランドごと）。気になった点は、そのとき外したおむつ＝使っていたブランドのこととして数える
 function diaperCompareHTML(start, end = Infinity){
