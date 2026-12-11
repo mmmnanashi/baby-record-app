@@ -1069,17 +1069,42 @@ function btRender(){
   });
   $('bt_done').disabled = !(l + r >= 1000);
   $('bt_quick').hidden = !!st;
-  if(st) $('bt_hint').textContent = st.side ? `${st.side}を計測中。反対側をタップすると切り替わります` : '一時停止中。続ける側をタップしてね';
+  if(st) $('bt_hint').textContent = st.side ? `${st.side}を計測中。反対側をタップすると切り替わります` : (st.resumeId ? '前の記録の続きです。続ける側をタップしてね（測った分が足されます）' : '一時停止中。続ける側をタップしてね');
+}
+// 記録した母乳の「続き」をタイマーで測る（左右の時間は前の記録に足していく）
+function resumeBreastTimer(id){
+  const ev = findEv(id);
+  if(!ev || !isBreast(ev)) return;
+  const cur = btLoad();
+  if(cur && cur.resumeId !== id){ toast('いま別の授乳タイマーが動いています'); openBreastTimer(); return; }
+  if(!cur){
+    let l = ev.lSec || 0, r = ev.rSec || 0;
+    if(!l && !r && ev.amount){ if(ev.side === '右') r = ev.amount * 60; else if(ev.side === '左') l = ev.amount * 60; else { l = ev.amount * 30; r = ev.amount * 30; } }
+    btSave({ start: ev.startT || ev.t - (l + r) * 1000, side: null, since: 0, acc: { '左': l * 1000, '右': r * 1000 },
+             endSide: ev.endSide || (ev.side === '左' || ev.side === '右' ? ev.side : null), resumeId: id, resumeT: ev.t });
+  }
+  closeSheet();
+  setTimeout(openBreastTimer, 60);
+}
+// さっき記録した母乳（30分以内）
+function recentBreast(){
+  const bs = S.events.filter(isBreast);
+  const e = bs[bs.length - 1];
+  return e && Date.now() - e.t < 30 * MIN ? e : null;
 }
 function openBreastTimer(){
   const breasts = S.events.filter(isBreast);
   const last = breasts[breasts.length - 1];
   const lastEnd = last?.endSide || (last?.side === '左' || last?.side === '右' ? last.side : null);
-  const suggest = lastEnd ? (lastEnd === '左' ? '右' : '左') : null;
+  const st0 = btLoad();
+  const resuming = st0 && st0.resumeId ? findEv(st0.resumeId) : null;
+  const suggest = resuming ? null : lastEnd ? (lastEnd === '左' ? '右' : '左') : null;
+  const recent = !st0 ? recentBreast() : null;
   openSheet(`
-    <h3 class="fh"><span class="fh-ic" style="background:var(--g-breast)">${ICON.breast}</span>母乳タイマー</h3>
+    <h3 class="fh"><span class="fh-ic" style="background:var(--g-breast)">${ICON.breast}</span>母乳タイマー${resuming ? '<small class="bt-cont">続き</small>' : ''}</h3>
     <div class="bt-total" id="bt_total">0:00</div>
-    <p class="note center" id="bt_hint">${suggest ? `前回は${lastEnd}で終わりました。${suggest}からどうぞ` : '始める側をタップしてね'}</p>
+    <p class="note center" id="bt_hint">${resuming ? `${hm(resuming.t)}の記録の続きです。測った分は前の時間に足されます` : suggest ? `前回は${lastEnd}で終わりました。${suggest}からどうぞ` : '始める側をタップしてね'}</p>
+    ${recent ? `<button class="bt-resume" id="bt_resume">▶ さっきの母乳の続きにする<small>${hm(recent.t)} ${breastDetail(recent) || ''} に時間を足します</small></button>` : ''}
     <div class="bt-sides">${['左', '右'].map(sd => `
       <button class="bt-side${suggest === sd ? ' sug' : ''}" data-bt="${sd}">
         <span class="bt-l">${sd}</span><span class="bt-t" id="bt_${sd === '左' ? 'l' : 'r'}">0:00</span><small id="bt_s_${sd === '左' ? 'l' : 'r'}">タップで開始</small>
@@ -1089,8 +1114,10 @@ function openBreastTimer(){
     <button class="linkbtn center" id="bt_quick">時間をはからずに記録する</button>`);
   $('sheet').querySelectorAll('[data-bt]').forEach(b => b.onclick = () => btTap(b.dataset.bt));
   $('bt_quick').onclick = () => { closeSheet(); quickFeed('母乳'); };
+  if($('bt_resume')) $('bt_resume').onclick = () => resumeBreastTimer(recent.id);
   $('bt_cancel').onclick = () => {
-    if(btLoad() && !confirm('タイマーを止めて、記録せずに終わりますか？')) return;
+    const cur = btLoad();
+    if(cur && !confirm(cur.resumeId ? '続きの計測をやめますか？（前の記録はそのまま残ります）' : 'タイマーを止めて、記録せずに終わりますか？')) return;
     btSave(null); closeSheet(); render();
   };
   $('bt_done').onclick = () => {
@@ -1100,15 +1127,19 @@ function openBreastTimer(){
     if(l + r < 1000) return;
     const lSec = Math.round(l / 1000), rSec = Math.round(r / 1000);
     // 記録の時刻は「完了して記録」を押した時刻（終わった時刻）。始めた時刻は startT に残す
-    const ev = { id: uid(), type: 'feed', t: Date.now(), startT: st.start, sub: '母乳', amount: secMin(lSec + rSec),
+    const fields = { t: Date.now(), startT: st.start, sub: '母乳', amount: secMin(lSec + rSec),
       side: lSec && rSec ? '両方' : lSec ? '左' : '右', lSec, rSec, endSide: st.endSide };
-    const woke = endSleepAt(st.start);
+    const orig = st.resumeId ? findEv(st.resumeId) : null;
+    const ev = orig ? { ...orig, ...fields } : { id: uid(), type: 'feed', ...fields };
+    const woke = orig ? null : endSleepAt(st.start);
     putEvent(ev);
     btSave(null);
     closeSheet();
     buzz();
-    actionToast(`${describe(ev)}を記録しました${woke ? `（睡眠は${hm(st.start)}で終了）` : ''}`, [
-      { label: '取り消す', fn: () => { removeEvent(ev.id); toast('取り消しました'); } },
+    actionToast(orig ? `続きを足して ${describe(ev)} にしました` : `${describe(ev)}を記録しました${woke ? `（睡眠は${hm(st.start)}で終了）` : ''}`, [
+      orig ? { label: '元に戻す', fn: () => { putEvent(orig); toast('元に戻しました'); } }
+           : { label: '取り消す', fn: () => { removeEvent(ev.id); toast('取り消しました'); } },
+      { label: '▶ 続きを測る', fn: () => resumeBreastTimer(ev.id) },
       { label: '編集する', fn: () => editLater(ev.id) },
       { label: '😴 このまま寝た', fn: startSleepNow }
     ]);
@@ -1621,6 +1652,7 @@ function openForm(type, id, preset = {}){
         <label>右（分）<input id="f_r" type="number" inputmode="decimal" step="any" min="0" value="${esc(rv)}"></label>
       </div>
       <div class="lbl">どちらの胸？（左右の時間を入れると自動で選ばれます）</div>${seg('side', ['左','右','両方'], F.side)}
+      ${ev ? '<button type="button" class="bt-resume" id="f_resume">▶ タイマーで続きを測る<small>今の左右の時間に、測った分を足します</small></button>' : ''}
     </div>`;
   }
   if(type === 'diaper'){
@@ -1666,6 +1698,7 @@ function openForm(type, id, preset = {}){
     $('sheet').querySelectorAll('.seg[data-k="side"] button').forEach(b => b.classList.toggle('on', b.dataset.v === F.side));
   };
   if($('f_l')){ $('f_l').oninput = lrSync; $('f_r').oninput = lrSync; }
+  if($('f_resume')) $('f_resume').onclick = () => resumeBreastTimer(ev.id);
   $('sheet').querySelectorAll('[data-color]').forEach(b => b.onclick = () => {
     const n = Number(b.dataset.color);
     F.color = F.color === n ? null : n;
