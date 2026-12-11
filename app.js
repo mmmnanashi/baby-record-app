@@ -511,21 +511,23 @@ function renderToday(){
       <span class="bn-main"><span class="bn-ic">${ICON.sleep}<span>すやすや睡眠中</span></span><small>${hm(ongoing.t)} から ・ 経過 ${durTxt(Date.now() - ongoing.t)}</small></span>
       <span class="bn-wake">${ICON.wake}<span>タップで<br>起きた</span></span>
     </button>` : ''}
+    ${sinceBarHTML(lastMilk, lastBreast)}
+    ${sleepGuessHTML()}
     <div class="act-grid">
       <button class="act" style="background:var(--g-breast)" data-act="breast"><b>${ICON.breast}</b><span class="al">母乳<small>${btLoad() ? '計測中…' : esc(lastBreast?.side ? '前回' + lastBreast.side : 'タイマー')}</small></span></button>
       <button class="act" style="background:var(--g-feed)" data-act="milk"><b>${ICON.feed}</b><span class="al">ミルク<small>${lastMilk?.amount ? lastMilk.amount + 'ml' : 'すぐ記録'}</small></span></button>
-      <button class="act" style="background:var(--g-sleep)" data-act="sleep"><b>${ongoing ? ICON.wake : ICON.sleep}</b><span class="al">${ongoing ? '起きた' : '寝た'}<small>すぐ記録</small></span></button>
+      <button class="act" style="background:var(--g-sleep)" data-act="sleep"><b>${ICON.wake}</b><span class="al">起きた<small>${ongoing ? 'すぐ記録' : '寝た時刻を選ぶ'}</small></span></button>
       <button class="act" style="background:var(--g-diaper)" data-act="diaper"><b>${ICON.diaper}</b><span class="al">おむつ<small>おしっこ</small></span></button>
       <button class="act" style="background:var(--g-temp)" data-act="temp"><b>${ICON.temp}</b><span class="al">体温<small>入力</small></span></button>
       <button class="act" style="background:var(--g-bath)" data-act="bath"><b>${ICON.bath}</b><span class="al">沐浴<small>すぐ記録</small></span></button>
       <button class="act" style="background:var(--g-paci)" data-act="paci"><b>${ICON.paci}</b><span class="al">おしゃぶり<small>${paciOn() ? '使用中…' : 'すぐ記録'}</small></span></button>
       <button class="act" style="background:var(--g-memo)" data-act="memo"><b>${ICON.memo}</b><span class="al">メモ<small>入力</small></span></button>
     </div>
-    <p class="act-hint">タップですぐ記録（母乳はタイマー） ・ <b>長押し</b>で詳しく入力</p>
+    <p class="act-hint">タップですぐ記録（母乳はタイマー） ・ <b>長押し</b>で詳しく入力<br>睡眠は、起きたときに「起きた」を押して寝た時刻を選ぶだけでOK</p>
     <div class="mini-bar${miniShown ? ' show' : ''}" id="miniBar" aria-hidden="${miniShown ? 'false' : 'true'}">
       ${[['breast', 'var(--g-breast)', ICON.breast, btLoad() ? '計測中' : '母乳'],
          ['milk', 'var(--g-feed)', ICON.feed, 'ミルク'],
-         ['sleep', 'var(--g-sleep)', ongoing ? ICON.wake : ICON.sleep, ongoing ? '起きた' : '寝た'],
+         ['sleep', 'var(--g-sleep)', ICON.wake, '起きた'],
          ['diaper', 'var(--g-diaper)', ICON.diaper, 'おむつ'],
          ['paci', 'var(--g-paci)', ICON.paci, paciOn() ? '使用中' : 'おしゃぶり']]
         .map(([k, g, ic, l]) => `<button class="mini" data-act="${k}" style="background:${g}" tabindex="-1">${ic}<span>${l}</span></button>`).join('')}
@@ -539,18 +541,15 @@ function renderToday(){
       <div class="stat"><div class="k">今日の授乳</div><div class="v">${feedSessions(list).length}<small>回</small></div><div class="d">ミルク${todayMilk}回 ${milk}ml ・ 母乳${todayBreast}回</div>${miniRatioHTML(todayBreast, todayMilk)}</div>
       <div class="stat"><div class="k">今日の睡眠</div><div class="v">${durTxt(sleepMs)}</div><div class="d">${sleeps.length}回</div>${paciTodayHTML(list)}</div>
       <div class="stat"><div class="k">今日のおむつ</div><div class="v">${diapers.length}<small>回</small></div><div class="d">おしっこ ${pee} ・ うんち ${poop}</div>${lastPoopHTML()}</div>
-      <div class="stat"><div class="k">前回から</div>
-        ${sinceRow('ミルク', lastMilk, 'milk', 'ml')}
-        ${sinceRow('母乳', lastBreast, 'breast', '分')}
-        ${lastBathRow()}
-        ${lastMilk ? '<button class="al-reg" id="al_reg">⏰ ミルクのアラームを登録</button>' : ''}
-      </div>
     </div>
+    ${lastMilk ? '<button class="al-reg al-wide" id="al_reg">⏰ ミルクのアラームを登録</button>' : ''}
     <div class="card"><h3>今日のタイムライン</h3>${timelineHTML(list)}</div>
   `;
   $('v-today').querySelectorAll('[data-act]').forEach(bindActButton);
   watchActGrid();
   if($('wakeBanner')) $('wakeBanner').onclick = quickSleep;
+  bindSleepGuess($('v-today'));
+  watchSinceBar();
   if($('paciBanner')) $('paciBanner').onclick = quickPaci;
   if($('al_reg')) $('al_reg').onclick = () => openAlarmSheet();
   if($('btBanner')){ $('btBanner').onclick = openBreastTimer; btTick(); }
@@ -1187,6 +1186,22 @@ function quickBath(){
     ...[10, 20, 30].map(m => ({ label: `${m}分前`, fn: () => { putEvent({ ...ev, t: ev.t - m * MIN }); toast(`沐浴の時刻を${hm(ev.t - m * MIN)}にしました ✓`); } })),
   ]);
 }
+// 今日の画面のいちばん上の「前回から」。スクロールしても上に付いてくる
+function sinceBarHTML(lastMilk, lastBreast){
+  const cell = (label, cls, e, sub) => `<div class="sb-cell"><span class="tag tag-${cls}">${label}</span>`
+    + (e ? `<b>${durTxt(Date.now() - e.t)}</b><small>${sub}</small>` : '<b class="none">—</b><small>&nbsp;</small>') + '</div>';
+  const bs = S.events.filter(e => e.type === 'bath'), lb = bs[bs.length - 1];
+  const bathCell = (() => {
+    if(!lb) return cell('沐浴', 'bath', null);
+    const n = dayDiff(Date.now(), lb.t);
+    return `<div class="sb-cell"><span class="tag tag-bath">沐浴</span><b>${n === 0 ? '今日' : n === 1 ? '昨日' : n + '日前'}</b><small>${hm(lb.t)}</small></div>`;
+  })();
+  return `<div class="since-bar" id="sinceBar"><div class="sb-k">前回から</div><div class="sb-row">
+    ${cell('ミルク', 'milk', lastMilk, lastMilk ? hm(lastMilk.t) + (lastMilk.amount ? ' ・ ' + esc(lastMilk.amount) + 'ml' : '') : '')}
+    ${cell('母乳', 'breast', lastBreast, lastBreast ? hm(lastBreast.t) + (lastBreast.side ? ' ・ ' + esc(lastBreast.side) : '') : '')}
+    ${bathCell}
+  </div></div>`;
+}
 function sinceRow(label, e, cls, unit, extra = ''){
   return `<div class="since"><span class="tag tag-${cls}">${label}</span>`
     + (e ? `<b>${durTxt(Date.now() - e.t)}</b><small>${hm(e.t)}${e.amount ? ' ・ ' + esc(e.amount) + unit : ''}${e.side ? ' ・ ' + esc(e.side) : ''}${extra}</small>` : '<b class="none">—</b>')
@@ -1204,6 +1219,16 @@ function timelineHTML(list, asc = false){
       <span class="txt">${describe(e)}<small>${sub}${who ? ` ・ <span class="who">${esc(who)}</span>` : ''}</small></span>
     </li>`;
   }).join('') + '</ul>';
+}
+let sinceObs = null;
+function watchSinceBar(){
+  if(sinceObs) sinceObs.disconnect();
+  const bar = $('sinceBar');
+  if(!bar || !('IntersectionObserver' in window)) return;
+  const sentinel = document.createElement('div'); sentinel.className = 'sb-sentinel';
+  bar.before(sentinel);
+  sinceObs = new IntersectionObserver(([en]) => bar.classList.toggle('stuck', !en.isIntersecting), { threshold: 0 });
+  sinceObs.observe(sentinel);
 }
 // 記録ボタンが画面の外に出たら、上に小さいボタンのバーを出す（スクロールしても付いてくる）
 let actObserver = null, miniShown = false;
@@ -1381,6 +1406,7 @@ function openBrandSheet(){
 const BACK_MINS = [10, 20, 30];
 function quickSleep(){
   const on = S.events.find(e => e.type === 'sleep' && !e.end);
+  if(!on){ openWakeSheet(); return; }
   buzz();
   const pressed = Date.now();
   if(on){
@@ -1420,21 +1446,103 @@ function startSleepNow(){
   buzz();
   actionToast('おやすみ 🌙 睡眠を記録中', [{ label: '取り消す', fn: undo(ev.id) }]);
 }
-// 「寝た」の長押し：押し忘れた睡眠をあとからまとめて入れる（睡眠中なら、その時刻を直す）
-function openSleepSheet(){
-  const on = S.events.find(e => e.type === 'sleep' && !e.end);
+// 睡眠以外で、最後に記録したこと（寝る前に最後にしたこと＝だいたい授乳かおむつ）
+const AWAKE_TYPES = ['feed', 'diaper', 'bath', 'temp', 'paci'];
+function lastAwakeBefore(t){
+  const L = S.events.filter(e => AWAKE_TYPES.includes(e.type) && (e.end ?? e.t) < t);
+  return L.length ? L.reduce((a, e) => ((e.end ?? e.t) > (a.end ?? a.t) ? e : a)) : null;
+}
+const actLabel = e => e.type === 'feed' ? (isMilk(e) ? 'ミルク' : '母乳') : TYPES[e.type].label;
+function saveSleep(t, end, msg){
+  const prevSleep = S.events.filter(e => e.type === 'sleep' && e.end && e.end > t && e.t < end)[0];
+  if(prevSleep){ toast(`${hm(prevSleep.t)}〜${hm(prevSleep.end)}の睡眠と重なっています。時刻を選び直してね`); return false; }
+  const ev = { id: uid(), type: 'sleep', t, end };
+  putEvent(ev);
+  actionToast(msg || `睡眠 ${durTxt(end - t)}（${hm(t)}〜${hm(end)}）を記録しました ✓`, [{ label: '取り消す', fn: undo(ev.id) }]);
+  return true;
+}
+// 「起きた」を押したとき：いつから寝てたかを選ぶだけ
+function openWakeSheet(){
+  buzz();
+  const now = Date.now();
+  const la = lastAwakeBefore(now);
+  const opts = [];
+  if(la && now - (la.end ?? la.t) < 8 * HOUR && now - (la.end ?? la.t) >= 25 * MIN){
+    const t = (la.end ?? la.t) + 10 * MIN;
+    opts.push([`${actLabel(la)}のあとから`, t, true]);
+  }
+  [[30, '30分前から'], [60, '1時間前から'], [90, '1時間半前から'], [120, '2時間前から'], [180, '3時間前から']]
+    .forEach(([m, l]) => opts.push([l, now - m * MIN, false]));
+  openSheet(`
+    <h3 class="fh"><span class="fh-ic" style="background:var(--g-sleep)">${ICON.wake}</span>起きた！いつから寝てた？</h3>
+    <p class="note">だいたいでOK。選ぶとすぐ記録します（あとから修正もできます）</p>
+    <div class="wake-opts">${opts.map(([l, t, rec]) => `<button class="wake-opt${rec ? ' rec' : ''}" data-wt="${t}">
+      <span>${l}${rec ? '<em>おすすめ</em>' : ''}</span><b>${hm(t)}〜 ・ ${durTxt(now - t)}</b></button>`).join('')}</div>
+    <div class="btns"><button class="ghost" id="wk_cancel">やめる</button><button class="ghost" id="wk_more">時刻をくわしく選ぶ</button></div>
+    <p class="note small center">寝始めたところなら、「起きた」を<b>長押し</b>して「まだ寝ている」で記録できます</p>`);
+  $('sheet').querySelectorAll('[data-wt]').forEach(b => b.onclick = () => {
+    if(saveSleep(+b.dataset.wt, Date.now(), `おはよう ☀️ 睡眠 ${durTxt(Date.now() - +b.dataset.wt)} を記録しました`)) closeSheet();
+  });
+  $('wk_cancel').onclick = closeSheet;
+  $('wk_more').onclick = () => openSleepSheet({ end: Date.now() });
+}
+
+/* ---------- 「寝てた？」：記録と記録のあいだが長くあいていたら、睡眠だったか聞く ---------- */
+const GUESS_KEY = 'babylog_sleepguess_no';
+const guessNo = () => { try{ return JSON.parse(localStorage.getItem(GUESS_KEY)) || []; }catch(e){ return []; } };
+function sleepGuesses(){
+  const now = Date.now();
+  const acts = S.events.filter(e => AWAKE_TYPES.includes(e.type) && e.t > now - 26 * HOUR && e.t <= now).sort((a, b) => a.t - b.t);
+  const sleeps = S.events.filter(e => e.type === 'sleep');
+  const no = new Set(guessNo());
+  const out = [];
+  for(let i = 1; i < acts.length; i++){
+    const a = acts[i - 1], b = acts[i];
+    const aEnd = a.end ?? a.t;
+    const gap = b.t - aEnd;
+    const night = (h => h >= 19 || h < 7)(new Date(aEnd + gap / 2).getHours());
+    if(gap < (night ? 90 : 120) * MIN) continue;
+    const key = a.id + '|' + b.id;
+    if(no.has(key)) continue;
+    const t = aEnd + 10 * MIN, end = b.t;
+    // そのあいだに睡眠の記録が少しでもあれば聞かない
+    if(sleeps.some(z => z.t < end && (z.end ?? now) > t)) continue;
+    out.push({ key, t, end, a, b });
+  }
+  return out.slice(-2).reverse();
+}
+function sleepGuessHTML(){
+  const g = sleepGuesses();
+  if(!g.length) return '';
+  return g.map(x => `<div class="guess" data-gkey="${esc(x.key)}">
+    <div class="g-q">${ICON.sleep}<span><b>${hm(x.t)}〜${hm(x.end)}</b>（${durTxt(x.end - x.t)}）は寝てた？<small>${actLabel(x.a)}のあと、次の${actLabel(x.b)}まで記録がありません</small></span></div>
+    <div class="g-btns"><button class="g-yes" data-gyes="${x.t}|${x.end}">寝てた</button><button class="g-fix" data-gfix="${x.t}|${x.end}">時刻を直す</button><button class="g-no" data-gno="${esc(x.key)}">起きてた</button></div>
+  </div>`).join('');
+}
+function bindSleepGuess(root){
+  root.querySelectorAll('[data-gyes]').forEach(b => b.onclick = () => { const [t, end] = b.dataset.gyes.split('|').map(Number); saveSleep(t, end); });
+  root.querySelectorAll('[data-gfix]').forEach(b => b.onclick = () => { const [t, end] = b.dataset.gfix.split('|').map(Number); openSleepSheet({ t, end }); });
+  root.querySelectorAll('[data-gno]').forEach(b => b.onclick = () => {
+    const L = guessNo(); L.push(b.dataset.gno); try{ localStorage.setItem(GUESS_KEY, JSON.stringify(L.slice(-60))); }catch(e){}
+    renderToday();
+  });
+}
+
+// 「起きた」の長押し：睡眠の時刻をくわしく入れる（睡眠中なら、その時刻を直す）
+function openSleepSheet(pre = null){
+  const on = pre ? null : S.events.find(e => e.type === 'sleep' && !e.end);
   const now = Date.now();
   const feeds = S.events.filter(e => e.type === 'feed' && e.t < now);
   const lf = feeds[feeds.length - 1];
   const afterFeed = lf && now - lf.t < 8 * HOUR ? lf.t : null;
-  const startDefault = on ? on.t : (afterFeed || now - 30 * MIN);
+  const startDefault = pre?.t ?? (on ? on.t : (afterFeed || now - 30 * MIN));
   const chipsS = [
     ...(afterFeed && !on ? [[`授乳のあと（${hm(afterFeed)}）`, afterFeed]] : []),
     ['30分前', now - 30 * MIN], ['1時間前', now - HOUR], ['2時間前', now - 2 * HOUR], ['3時間前', now - 3 * HOUR]
   ];
   openSheet(`
     <h3 class="fh"><span class="fh-ic" style="background:var(--g-sleep)">${ICON.sleep}</span>${on ? '睡眠の時刻を直す' : '睡眠をあとから記録'}</h3>
-    <p class="note">${on ? `${hm(on.t)}から睡眠中です。押し忘れていたら、寝た時刻を直せます。` : '「寝た」を押し忘れたときに。寝た時刻と起きた時刻を選んでください。'}</p>
+    <p class="note">${on ? `${hm(on.t)}から睡眠中です。押し忘れていたら、寝た時刻を直せます。` : '寝た時刻と起きた時刻を選んでください。寝始めたところなら「まだ寝ている」で記録できます。'}</p>
     <div class="lbl">寝た時刻</div>
     <div class="chips pick">${chipsS.map(([l, t]) => `<button type="button" class="chip" data-st="${t}">${l}</button>`).join('')}</div>
     <label><input id="sl_start" type="datetime-local" value="${toInput(startDefault)}"></label>
@@ -1443,7 +1551,7 @@ function openSleepSheet(){
       <button type="button" class="chip" data-en="now">今起きた</button>
       <button type="button" class="chip" data-en="">まだ寝ている</button>
     </div>
-    <label><input id="sl_end" type="datetime-local" value="${on ? '' : toInput(now)}"></label>
+    <label><input id="sl_end" type="datetime-local" value="${on ? '' : toInput(pre?.end ?? now)}"></label>
     <p class="note small" id="sl_len"></p>
     <div class="btns"><button class="ghost" id="sl_cancel">やめる</button><button class="primary" id="sl_save">保存</button></div>`);
   const upd = () => {
