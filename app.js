@@ -1967,6 +1967,58 @@ function compareHTML(s){
   </div>`;
 }
 
+/* ---------- 自力のうんち：出る前の24時間は、いつもと何が違ったか ---------- */
+function naturalPoopHTML(start, end, dayStarts){
+  const poops = S.events.filter(e => isPoop(e) && e.t >= start && e.t < end);
+  if(!poops.length) return '';
+  const nat = poops.filter(e => !e.enema), en = poops.length - nat.length;
+  const head = `<div class="card np"><h3 class="h-ic"><span>${ICON.diaper}</span>自力のうんちの分析（${rangeLabel()}）</h3>
+    <p class="np-count">自力 <b>${nat.length}回</b> ・ 浣腸 <b>${en}回</b></p>`;
+  if(!nat.length) return head + '<p class="note small">この期間は自力のうんちがありません。自力で出たら、出る前の24時間がいつもとどう違ったかをここに出します。</p></div>';
+  // 自力で出る前の24時間
+  const W = nat.map(p => dayMetrics(p.t - DAY, DAY));
+  // ふだん：期間中の、終わっている日（今日は途中なので除く）の1日
+  const today = startOfDay(Date.now());
+  const B = dayStarts.filter(d => d < today).map(d => dayMetrics(d, DAY)).filter(m => m.any);
+  if(B.length < 3) return head + '<p class="note small">比べるための記録がまだ少ないので、もう少し記録がたまったら分析します。</p></div>';
+  const avg = (L, f) => L.reduce((a, m) => a + f(m), 0) / L.length;
+  const pct = m => (m.breast + m.milk) ? m.breast / (m.breast + m.milk) * 100 : null;
+  const avgPct = L => { const v = L.map(pct).filter(x => x !== null); return v.length ? v.reduce((a, x) => a + x, 0) / v.length : null; };
+  const items = [];
+  const cmp = (label, w, b, fmt, minAbs, words = ['多め', '少なめ']) => {
+    if(w === null || b === null) return;
+    const d = w - b;
+    if(Math.abs(d) < minAbs || Math.abs(d) < Math.max(b, 0.0001) * 0.2) return;
+    items.push({ score: Math.abs(d) / Math.max(b, minAbs), txt: `${label}が<b>${d > 0 ? words[0] : words[1]}</b><small>${fmt(w)}（ふだん ${fmt(b)}）</small>` });
+  };
+  const pW = avgPct(W), pB = avgPct(B);
+  if(pW !== null && pB !== null && Math.abs(pW - pB) >= 10)
+    items.push({ score: Math.abs(pW - pB) / 25, txt: `母乳の割合が<b>${pW > pB ? '高め' : '低め'}</b><small>${Math.round(pW)}%（ふだん ${Math.round(pB)}%）</small>` });
+  cmp('ミルクの量', avg(W, m => m.ml), avg(B, m => m.ml), v => Math.round(v) + 'ml', 60);
+  cmp('授乳の回数', avg(W, m => m.feeds), avg(B, m => m.feeds), v => f1(v) + '回', 1.5);
+  cmp('睡眠', avg(W, m => m.sleep), avg(B, m => m.sleep), v => f1(v / HOUR) + '時間', 1.5 * HOUR, ['長め', '短め']);
+  cmp('いちばん長い睡眠', avg(W, m => m.longest), avg(B, m => m.longest), v => f1(v / HOUR) + '時間', HOUR, ['長め', '短め']);
+  cmp('おしっこ', avg(W, m => m.pee), avg(B, m => m.pee), v => f1(v) + '回', 2);
+  cmp('おしゃぶり', avg(W, m => m.paci), avg(B, m => m.paci), v => Math.round(v / MIN) + '分', 30 * MIN, ['長め', '短め']);
+  const bathW = W.filter(m => m.bath).length / W.length, bathB = B.filter(m => m.bath).length / B.length;
+  if(Math.abs(bathW - bathB) >= 0.3)
+    items.push({ score: Math.abs(bathW - bathB) * 2, txt: `沐浴を${bathW > bathB ? '<b>していた</b>' : '<b>していなかった</b>'}${W.length > 1 ? 'ことが多い' : ''}<small>${W.length > 1 ? Math.round(bathW * 100) + '%' : bathW ? 'あり' : 'なし'}（ふだんは ${Math.round(bathB * 100)}%の日に沐浴）</small>` });
+  items.sort((a, b) => b.score - a.score);
+  // 前回のうんちからの間隔
+  const gapOf = p => { const prev = S.events.filter(e => isPoop(e) && e.t < p.t).pop(); return prev ? p.t - prev.t : null; };
+  const gaps = nat.map(gapOf).filter(x => x !== null);
+  const gapTxt = gaps.length ? `自力で出たのは、前のうんちから${gaps.length > 1 ? '平均 ' : ''}<b>${f1(gaps.reduce((a, x) => a + x, 0) / gaps.length / DAY)}日</b>あいたあと` : '';
+  // 出る前24時間のメモ
+  const memos = [...new Map(nat.flatMap(p => S.events.filter(e => e.type === 'memo' && e.memo && e.t >= p.t - DAY && e.t < p.t)).map(e => [e.id, e])).values()].slice(-3);
+  return head + `
+    <div class="lbl">自力で出る前の24時間は、ふだんより…</div>
+    ${items.length ? `<ul class="np-list">${items.slice(0, 3).map(x => `<li>${x.txt}</li>`).join('')}</ul>` : '<p class="note small">ふだんと大きな違いは見つかりませんでした。記録していないこと（おなかのマッサージ、腹ばいなど）が関係しているかもしれません。</p>'}
+    ${gapTxt ? `<p class="np-gap">${gapTxt}</p>` : ''}
+    ${memos.length ? `<div class="np-memo"><span>出る前のメモ</span>${memos.map(e => `<div>${new Date(e.t).getMonth() + 1}/${new Date(e.t).getDate()} ${hm(e.t)} ${esc(e.memo)}</div>`).join('')}</div>` : ''}
+    <p class="note small">${nat.length < 3 ? '自力のうんちがまだ少ないので、参考程度に見てね。' : ''}記録から見つけた「違い」で、原因と決まったわけではありません。</p>
+  </div>`;
+}
+
 /* ---------- 分析 ---------- */
 function rangeLabel(){
   if(statMode !== 'month') return `${rangeDays}日間`;
@@ -2070,6 +2122,7 @@ function renderStatsInner(){
     ${barsHTML(ICON.diaper, 'おむつ回数（回/日）', rows, 'diaper', 'var(--diaper)', v => v)}
     ${barsHTML(ICON.diaper, 'うんち回数（回/日）', rows, 'poop', 'var(--poop)', v => v)}
     ${stoolColorHTML(start, rangeEnd)}
+    ${naturalPoopHTML(start, rangeEnd, rows.map(r => r.s))}
     ${diaperCompareHTML(start, rangeEnd)}
     <div class="card">
       <h3>1日の流れ</h3>
