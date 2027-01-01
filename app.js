@@ -46,10 +46,18 @@ atoast.className = 'atoast';
 document.body.appendChild(atoast);
 let atoastTimer;
 function hideAtoast(){ atoast.classList.remove('show'); }
+// お知らせには、表示用のタグ（種類のラベルなど）を外した文字だけを出す
+function plainText(msg){
+  msg = String(msg ?? '');
+  if(!/[<&]/.test(msg)) return msg;
+  const d = document.createElement('div'); d.innerHTML = msg;
+  d.querySelectorAll('.dtag').forEach(x => { x.textContent = `（${x.textContent.trim()}）`; });
+  return d.textContent.replace(/\s+/g, ' ').trim();
+}
 function actionToast(msg, actions){
   document.getElementById('toast')?.classList.remove('show');
   atoast.innerHTML = '<div class="at-msg"></div><div class="at-btns"></div>';
-  atoast.querySelector('.at-msg').textContent = msg;
+  atoast.querySelector('.at-msg').textContent = plainText(msg);
   const box = atoast.querySelector('.at-btns');
   actions.forEach((a, i) => {
     const b = document.createElement('button');
@@ -2851,7 +2859,7 @@ let toastTimer;
 function toast(msg){
   hideAtoast();
   const t = $('toast');
-  t.textContent = msg;
+  t.textContent = plainText(msg);
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
