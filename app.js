@@ -1457,26 +1457,42 @@ function openBrandSheet(kind = 'diaper'){
 // 種類を付け始める前のミルクに、あとからまとめて種類を付ける
 async function openPastMilkSheet(){
   openSheet('<div class="loading" style="padding:40px 0"><span></span><span></span><span></span></div><p class="note center">記録を確認しています…</p>');
-  let targets;
-  try{ targets = (await allEventsFromServer()).map(fromStored).filter(e => isMilk(e) && !e.formula); }
+  let all;
+  try{ all = (await allEventsFromServer()).map(fromStored).filter(isMilk); }
   catch(e){ console.error(e); toast('読み込めませんでした（通信を確認してね）'); closeSheet(); return; }
-  if(!targets.length){ openSheet('<h3 class="fh">まとめて種類を付ける</h3><p class="note">種類が入っていないミルクの記録はありません。</p><div class="btns"><button class="ghost" id="pm_close">閉じる</button></div>'); $('pm_close').onclick = closeSheet; return; }
-  const first = targets[0].t, last = targets[targets.length - 1].t;
+  const none = all.filter(e => !e.formula);
+  // 区切りの時刻：種類が付いた最初のミルク（＝切り替えた時刻）。なければ今
+  const firstNamed = all.find(e => e.formula);
+  const cutDefault = firstNamed ? firstNamed.t : Date.now();
+  let targets = none.filter(e => e.t < cutDefault);
+  if(!none.length){ openSheet('<h3 class="fh">まとめて種類を付ける</h3><p class="note">種類が入っていないミルクの記録はありません。</p><div class="btns"><button class="ghost" id="pm_close">閉じる</button></div>'); $('pm_close').onclick = closeSheet; return; }
   const md = t => `${new Date(t).getMonth() + 1}/${new Date(t).getDate()} ${hm(t)}`;
   openSheet(`
     <h3 class="fh"><span class="fh-ic" style="background:var(--g-milk, var(--g-feed))">${ICON.feed}</span>まとめて種類を付ける</h3>
-    <p class="note">種類が入っていないミルクが <b>${targets.length}件</b>あります（${md(first)} 〜 ${md(last)}）。<br>このミルクは何でしたか？</p>
+    <label>この時刻より前のミルクに付ける<input id="pm_cut" type="datetime-local" value="${toInput(cutDefault)}"></label>
+    <p class="note" id="pm_info"></p>
+    <p class="note">このミルクは何でしたか？</p>
     <div class="brand-list">${milkList().map(b => `<button class="brand-pick" data-past="${esc(b)}">${esc(b)}</button>`).join('')}</div>
     <p class="note small">あとから1件ずつ直すこともできます（記録をタップ → 編集）。</p>
     <div class="btns"><button class="ghost" id="pm_close">やめる</button></div>`);
   $('pm_close').onclick = closeSheet;
+  const upd = () => {
+    const c = $('pm_cut').value ? new Date($('pm_cut').value).getTime() : Date.now();
+    targets = none.filter(e => e.t < c);
+    $('pm_info').innerHTML = targets.length
+      ? `種類が入っていないミルク <b>${targets.length}件</b>（${md(targets[0].t)} 〜 ${md(targets[targets.length - 1].t)}）に付けます`
+      : 'この時刻より前に、種類が入っていないミルクはありません';
+  };
+  $('pm_cut').oninput = upd; upd();
   $('sheet').querySelectorAll('[data-past]').forEach(b => b.onclick = async () => {
     const v = b.dataset.past;
+    if(!targets.length){ toast('付けるミルクがありません'); return; }
     if(!confirm(`${targets.length}件のミルクを「${v}」にします。よろしいですか？`)) return;
     try{
       toast('保存中…');
       await writeEvents(targets.map(e => ({ ...e, formula: v })));
-      if(S.arch) Object.values(S.arch).forEach(e => { if(isMilk(e) && !e.formula) e.formula = v; });
+      const ids = new Set(targets.map(e => e.id));
+      if(S.arch) Object.values(S.arch).forEach(e => { if(ids.has(e.id)) e.formula = v; });
       closeSheet(); render();
       toast(`${targets.length}件のミルクを「${v}」にしました ✓`);
     }catch(e){ console.error(e); toast('保存に失敗しました'); }
