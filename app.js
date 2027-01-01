@@ -135,6 +135,7 @@ const S = {
   baby: {name:'', birth:''},
   milton: null,     // ミルトン（消毒液）を最後に交換した時刻 {t, by}
   diaperBrands: null, diaperBrand: '',   // おむつ比較：ブランドの一覧と、今使っているブランド
+  milkBrands: null, milkBrand: '',       // ミルクの種類：一覧と、今使っている種類
   notes: {},        // 家族のメモ（日時に結びつかないメモ） {id: {text, pinned, by, t}}
   todos: {},        // 日程の決まっていないやること {id: {text, memo, by, t, done: {t, by} | null}}
   tasks: {},        // 短期間の予定 {id: {name, freq, every, time, start, end, done:{日付:{t,by}}}}
@@ -194,7 +195,7 @@ $('loginBtn').onclick = async () => {
 onAuthStateChanged(auth, async user => {
   stopListeners();
   S.user = user;
-  S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.todos = {}; S.diaperBrands = null; S.diaperBrand = ''; S.ready = false;
+  S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.todos = {}; S.diaperBrands = null; S.diaperBrand = ''; S.milkBrands = null; S.milkBrand = ''; S.ready = false;
   if(!user){ showScreen('login'); return; }
   showScreen('loading');
   try{
@@ -378,6 +379,8 @@ function startFamily(fid){
     S.todos = snap.data()?.todos || {};
     S.diaperBrands = snap.data()?.diaperBrands || null;
     S.diaperBrand = snap.data()?.diaperBrand || '';
+    S.milkBrands = snap.data()?.milkBrands || null;
+    S.milkBrand = snap.data()?.milkBrand || '';
     gotFamily = true; ready();
   }, onErr));
 
@@ -464,7 +467,7 @@ $('loginArt').innerHTML = BABY;
 function describe(e){
   switch(e.type){
     case 'feed':   return e.sub === 'ミルク'
-                    ? `ミルク${e.amount ? ' ' + e.amount + 'ml' : ''}`
+                    ? `ミルク${e.amount ? ' ' + e.amount + 'ml' : ''}${e.formula ? ` <span class="dtag milk">${esc(e.formula)}</span>` : ''}`
                     : `母乳${e.amount ? ' ' + esc(e.amount) + '分' : ''}${breastDetail(e)}`;
     case 'sleep':  return e.end ? `寝た ${durTxt(e.end - e.t)}` : `睡眠中（${durTxt(Date.now() - e.t)}）`;
     case 'diaper': {
@@ -533,6 +536,7 @@ function renderToday(){
         .map(([k, g, ic, l]) => `<button class="mini" data-act="${k}" style="background:${g}" tabindex="-1">${ic}<span>${l}</span></button>`).join('')}
     </div>
     <button class="brand-pill" id="brandPill">${ICON.diaper}<span>${S.diaperBrand ? `おむつ：<b>${esc(S.diaperBrand)}</b>` : '使っているおむつを選ぶ（比較用）'}</span><i>変更 ›</i></button>
+    <button class="brand-pill milk-pill" id="milkPill">${ICON.feed}<span>${S.milkBrand ? `ミルク：<b>${esc(S.milkBrand)}</b>` : '使っているミルクを選ぶ（比較用）'}</span><i>変更 ›</i></button>
     ${tasksHTML()}
     ${todosHTML()}
     ${notesHTML()}
@@ -557,7 +561,8 @@ function renderToday(){
   bindTasks($('v-today'));
   bindTodos($('v-today'));
   bindNotes($('v-today'));
-  if($('brandPill')) $('brandPill').onclick = openBrandSheet;
+  if($('brandPill')) $('brandPill').onclick = () => openBrandSheet('diaper');
+  if($('milkPill')) $('milkPill').onclick = () => openBrandSheet('milk');
   if($('mt_edit')) $('mt_edit').onclick = miltonEdit;
   $('v-today').querySelectorAll('[data-ev]').forEach(li => li.onclick = () => openForm(null, li.dataset.ev));
 }
@@ -1320,6 +1325,7 @@ function quickFeed(sub){
   const ev = { id: uid(), type: 'feed', t: Date.now(), sub };
   // ミルクは前回の量を引き継ぐ（母乳はタイマーで測るので、時間なしで記録）
   if(sub === 'ミルク' && last?.amount) ev.amount = last.amount;
+  if(sub === 'ミルク' && S.milkBrand) ev.formula = S.milkBrand;
   const woke = endSleepAt(ev.t);
   putEvent(ev);
   buzz();
@@ -1391,48 +1397,90 @@ const DFLAGS = [
   ['rash', 'かぶれ・赤み', 'おむつのあたりが赤くなった']
 ];
 const brandList = () => Array.isArray(S.diaperBrands) ? S.diaperBrands : ['パンパース', 'グーン', 'メリーズ'];
-function openBrandSheet(){
-  const list = brandList();
+const milkList = () => Array.isArray(S.milkBrands) ? S.milkBrands : ['ほほえみ', 'はいはい', 'すこやか', 'E赤ちゃん'];
+const BRAND_KIND = {
+  diaper: { title: '使っているおむつ', what: 'おむつ', word: 'ブランド', icon: () => ICON.diaper, grad: 'var(--g-diaper)',
+            list: brandList, cur: () => S.diaperBrand, setCur: v => { S.diaperBrand = v; }, setList: l => { S.diaperBrands = l; },
+            fCur: 'diaperBrand', fList: 'diaperBrands', eg: 'ムーニー',
+            note: '選んでおくと、おむつの記録に自動でブランドが付きます。家族みんなに反映されます。' },
+  milk:   { title: '使っているミルク', what: 'ミルク', word: '種類', icon: () => ICON.feed, grad: 'var(--g-milk, var(--g-feed))',
+            list: milkList, cur: () => S.milkBrand, setCur: v => { S.milkBrand = v; }, setList: l => { S.milkBrands = l; },
+            fCur: 'milkBrand', fList: 'milkBrands', eg: 'ぐんぐん',
+            note: '選んでおくと、これからのミルクの記録に種類が付きます（今より前の記録は変わりません）。家族みんなに反映されます。' }
+};
+function openBrandSheet(kind = 'diaper'){
+  const K = BRAND_KIND[kind];
+  const list = K.list(), cur = K.cur();
   openSheet(`
-    <h3 class="fh"><span class="fh-ic" style="background:var(--g-diaper)">${ICON.diaper}</span>使っているおむつ</h3>
-    <p class="note">選んでおくと、おむつの記録に自動でブランドが付きます。家族みんなに反映されます。</p>
+    <h3 class="fh"><span class="fh-ic" style="background:${K.grad}">${K.icon()}</span>${K.title}</h3>
+    <p class="note">${K.note}</p>
     <div class="brand-list">${list.map(b => `
-      <div class="brand-row${S.diaperBrand === b ? ' on' : ''}">
-        <button class="brand-pick" data-brand="${esc(b)}">${S.diaperBrand === b ? '✓ ' : ''}${esc(b)}</button>
+      <div class="brand-row${cur === b ? ' on' : ''}">
+        <button class="brand-pick" data-brand="${esc(b)}">${cur === b ? '✓ ' : ''}${esc(b)}</button>
         <button class="brand-del" data-del="${esc(b)}" aria-label="${esc(b)}を一覧から消す">×</button>
       </div>`).join('')}
-      <button class="brand-pick none${!S.diaperBrand ? ' on' : ''}" data-brand="">${!S.diaperBrand ? '✓ ' : ''}選ばない（比較しない）</button>
+      <button class="brand-pick none${!cur ? ' on' : ''}" data-brand="">${!cur ? '✓ ' : ''}選ばない（比較しない）</button>
     </div>
-    <div class="lbl">ブランドを追加</div>
-    <div class="brand-add"><input id="br_new" maxlength="20" placeholder="例：ムーニー"><button class="ghost" id="br_add">追加</button></div>
+    <div class="lbl">${K.word}を追加</div>
+    <div class="brand-add"><input id="br_new" maxlength="20" placeholder="例：${K.eg}"><button class="ghost" id="br_add">追加</button></div>
+    ${kind === 'milk' ? '<button class="linkbtn" id="br_past">これまでの、種類が入っていないミルクにまとめて種類を付ける</button>' : ''}
     <div class="btns"><button class="ghost" id="br_close">閉じる</button></div>`);
   const save = data => updateDoc(doc(fs, 'families', S.familyId), data).catch(e => { console.error(e); toast('保存に失敗しました'); });
   $('sheet').querySelectorAll('[data-brand]').forEach(b => b.onclick = () => {
     const v = b.dataset.brand;
-    S.diaperBrand = v;   // すぐ画面に反映（保存の完了を待たない）
-    save({ diaperBrand: v, diaperBrands: list });
+    K.setCur(v);   // すぐ画面に反映（保存の完了を待たない）
+    save({ [K.fCur]: v, [K.fList]: list });
     closeSheet(); render();
-    toast(v ? `おむつを「${v}」にしました ✓` : 'おむつのブランドを選ばない設定にしました');
+    toast(v ? `${K.what}を「${v}」にしました ✓${kind === 'milk' ? '（これからの記録に付きます）' : ''}` : `${K.what}の${K.word}を選ばない設定にしました`);
   });
   $('sheet').querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
     const v = b.dataset.del;
     if(!confirm(`「${v}」を一覧から消しますか？（これまでの記録は残ります）`)) return;
     const nl = list.filter(x => x !== v);
-    S.diaperBrands = nl;
-    if(S.diaperBrand === v) S.diaperBrand = '';
-    save({ diaperBrands: nl, diaperBrand: S.diaperBrand });
-    openBrandSheet();
+    K.setList(nl);
+    if(K.cur() === v) K.setCur('');
+    save({ [K.fList]: nl, [K.fCur]: K.cur() });
+    openBrandSheet(kind);
   });
   $('br_add').onclick = () => {
     const v = $('br_new').value.trim();
-    if(!v){ toast('ブランド名を入れてね'); return; }
+    if(!v){ toast(`${K.word}の名前を入れてね`); return; }
     if(list.includes(v)){ toast('もう一覧にあります'); return; }
     const nl = [...list, v];
-    S.diaperBrands = nl;
-    save({ diaperBrands: nl });
-    openBrandSheet();
+    K.setList(nl);
+    save({ [K.fList]: nl });
+    openBrandSheet(kind);
   };
+  if($('br_past')) $('br_past').onclick = openPastMilkSheet;
   $('br_close').onclick = closeSheet;
+}
+// 種類を付け始める前のミルクに、あとからまとめて種類を付ける
+async function openPastMilkSheet(){
+  openSheet('<div class="loading" style="padding:40px 0"><span></span><span></span><span></span></div><p class="note center">記録を確認しています…</p>');
+  let targets;
+  try{ targets = (await allEventsFromServer()).map(fromStored).filter(e => isMilk(e) && !e.formula); }
+  catch(e){ console.error(e); toast('読み込めませんでした（通信を確認してね）'); closeSheet(); return; }
+  if(!targets.length){ openSheet('<h3 class="fh">まとめて種類を付ける</h3><p class="note">種類が入っていないミルクの記録はありません。</p><div class="btns"><button class="ghost" id="pm_close">閉じる</button></div>'); $('pm_close').onclick = closeSheet; return; }
+  const first = targets[0].t, last = targets[targets.length - 1].t;
+  const md = t => `${new Date(t).getMonth() + 1}/${new Date(t).getDate()} ${hm(t)}`;
+  openSheet(`
+    <h3 class="fh"><span class="fh-ic" style="background:var(--g-milk, var(--g-feed))">${ICON.feed}</span>まとめて種類を付ける</h3>
+    <p class="note">種類が入っていないミルクが <b>${targets.length}件</b>あります（${md(first)} 〜 ${md(last)}）。<br>このミルクは何でしたか？</p>
+    <div class="brand-list">${milkList().map(b => `<button class="brand-pick" data-past="${esc(b)}">${esc(b)}</button>`).join('')}</div>
+    <p class="note small">あとから1件ずつ直すこともできます（記録をタップ → 編集）。</p>
+    <div class="btns"><button class="ghost" id="pm_close">やめる</button></div>`);
+  $('pm_close').onclick = closeSheet;
+  $('sheet').querySelectorAll('[data-past]').forEach(b => b.onclick = async () => {
+    const v = b.dataset.past;
+    if(!confirm(`${targets.length}件のミルクを「${v}」にします。よろしいですか？`)) return;
+    try{
+      toast('保存中…');
+      await writeEvents(targets.map(e => ({ ...e, formula: v })));
+      if(S.arch) Object.values(S.arch).forEach(e => { if(isMilk(e) && !e.formula) e.formula = v; });
+      closeSheet(); render();
+      toast(`${targets.length}件のミルクを「${v}」にしました ✓`);
+    }catch(e){ console.error(e); toast('保存に失敗しました'); }
+  });
 }
 const BACK_MINS = [10, 20, 30];
 function quickSleep(){
@@ -1624,6 +1672,7 @@ document.addEventListener('click', e => {
   if(F.type === 'feed' && $('amtLabel')) $('amtLabel').firstChild.textContent = amtLabel();
   if(F.type === 'diaper' && group.dataset.k === 'sub' && $('poopBox')) $('poopBox').hidden = F.sub === 'おしっこ';
   if(F.type === 'feed' && group.dataset.k === 'sub' && $('sideBox')) $('sideBox').hidden = F.sub === 'ミルク';
+  if(F.type === 'feed' && group.dataset.k === 'sub' && $('milkBox')) $('milkBox').hidden = F.sub !== 'ミルク';
 });
 
 function openForm(type, id, preset = {}){
@@ -1634,6 +1683,7 @@ function openForm(type, id, preset = {}){
   F = {type, id: e.id || null, by: e.by || null, sub: e.sub || preset.sub || ({feed:'母乳', diaper:'おしっこ'}[type] || null),
        color: stoolOf(e.color) ? Number(e.color) : null, stool: e.stool || null, side: e.side || null, returnDay,
        brand: id ? (e.brand || 'なし') : (S.diaperBrand || 'なし'),
+       formula: id ? (e.formula || 'なし') : (S.milkBrand || 'なし'),
        how: e.enema ? '浣腸' : '自力',
        flags: Object.fromEntries(DFLAGS.map(([k]) => [k, !!e[k]])),
        keep: { startT: e.startT, endSide: e.endSide }};
@@ -1654,6 +1704,8 @@ function openForm(type, id, preset = {}){
       <div class="lbl">どちらの胸？（左右の時間を入れると自動で選ばれます）</div>${seg('side', ['左','右','両方'], F.side)}
       ${ev ? '<button type="button" class="bt-resume" id="f_resume">▶ タイマーで続きを測る<small>今の左右の時間に、測った分を足します</small></button>' : ''}
     </div>`;
+    const ml = milkList().includes(F.formula) || F.formula === 'なし' ? milkList() : [...milkList(), F.formula];
+    h += `<div id="milkBox" ${F.sub === 'ミルク' ? '' : 'hidden'}><div class="lbl">ミルクの種類</div>${seg('formula', [...ml, 'なし'], F.formula)}</div>`;
   }
   if(type === 'diaper'){
     h += seg('sub', ['おしっこ','うんち','両方'], F.sub);
@@ -1749,6 +1801,7 @@ function saveForm(){
     ev.sub = F.sub;
     const v = $('f_amt').value;
     if(v) ev.amount = +v;
+    if(F.sub === 'ミルク' && F.formula && F.formula !== 'なし') ev.formula = F.formula;
     if(F.sub !== 'ミルク'){
       const l = +$('f_l').value || 0, r = +$('f_r').value || 0;
       if(l < 0 || r < 0){ toast('時間はプラスの数で入れてね'); return; }
@@ -2116,6 +2169,7 @@ function renderStatsInner(){
     </div>
     ${barsHTML(ICON.feed, '授乳回数（回/日）', rows, 'feeds', 'var(--feed)', v => v)}
     ${ratioCardHTML(rows)}
+    ${milkCompareHTML(rows.map(r => r.s))}
     ${barsHTML(ICON.feed, 'ミルク量（ml/日）', rows, 'ml', 'var(--feed)', v => v)}
     ${barsHTML(ICON.sleep, '睡眠時間（時間/日）', rows, 'sleep', 'var(--sleep)', v => r1(v))}
     ${S.events.some(e => e.type === 'paci') ? barsHTML(ICON.paci, 'おしゃぶりの時間（時間/日）', rows, 'paci', 'var(--paci)', v => r1(v)) : ''}
@@ -2134,6 +2188,44 @@ function renderStatsInner(){
   `;
   bindRangeBar();
   $('v-stats').querySelectorAll('[data-day]').forEach(b => b.onclick = () => openDay(+b.dataset.day));
+}
+// ミルクの種類ごとに、その種類をおもに飲んだ日を比べる
+function milkCompareHTML(dayStarts){
+  const milks = S.events.filter(isMilk);
+  if(!milks.some(e => e.formula)) return '';
+  const today = startOfDay(Date.now());
+  const G = {};
+  for(const d of dayStarts){
+    const L = milks.filter(e => e.t >= d && e.t < d + DAY);
+    if(!L.length) continue;
+    const cnt = {};
+    L.forEach(e => { const k = e.formula || '未設定'; cnt[k] = (cnt[k] || 0) + 1; });
+    const main = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
+    const P = S.events.filter(e => isPoop(e) && e.t >= d && e.t < d + DAY);
+    const g = G[main] || (G[main] = { days: 0, full: 0, ml: 0, n: 0, feeds: 0, poop: 0, nat: 0, pAll: 0, stool: {} });
+    g.days++;
+    g.n += L.length; g.feeds += L.reduce((a, e) => a + (e.amount || 0), 0);
+    if(d < today){ g.full++; g.ml += L.reduce((a, e) => a + (e.amount || 0), 0); g.poop += P.length; }
+    g.pAll += P.length; g.nat += P.filter(e => !e.enema).length;
+    P.forEach(e => { if(e.stool) g.stool[e.stool] = (g.stool[e.stool] || 0) + 1; });
+  }
+  const keys = Object.keys(G).sort((a, b) => (a === '未設定') - (b === '未設定'));
+  if(!keys.length) return '';
+  const rowsH = keys.map(k => {
+    const g = G[k];
+    const st = Object.entries(g.stool).sort((a, b) => b[1] - a[1])[0];
+    return `<tr><th>${esc(k)}<small>${g.days}日</small></th>
+      <td>${g.full ? Math.round(g.ml / g.full) + 'ml' : '—'}</td>
+      <td>${g.n ? Math.round(g.feeds / g.n) + 'ml' : '—'}</td>
+      <td>${g.full ? f1(g.poop / g.full) + '回' : '—'}</td>
+      <td>${g.pAll ? Math.round(g.nat / g.pAll * 100) + '%' : '—'}</td>
+      <td>${st ? esc(st[0]) : '—'}</td></tr>`;
+  }).join('');
+  const named = keys.filter(k => k !== '未設定');
+  return `<div class="card"><h3 class="h-ic"><span>${ICON.feed}</span>ミルクの種類で比べる（${rangeLabel()}）</h3>
+    <div class="mc-wrap"><table class="cmp-t mc-t"><thead><tr><th></th><th>1日の量</th><th>1回の量</th><th>うんち<small>1日</small></th><th>自力</th><th>うんちの状態</th></tr></thead><tbody>${rowsH}</tbody></table></div>
+    <p class="note small">その種類をおもに飲んだ日どうしで比べています（今日は途中なので、1日の量とうんちの回数には入れていません）。${named.length < 2 && !G['未設定'] ? '2種類以上の記録がたまると比べられます。' : ''}${G['未設定'] ? '「未設定」は種類が入っていない日です。ミルクの種類を選ぶ画面から、まとめて種類を付けられます。' : ''}ミルクを変えてからうんちが変わるまでは、数日かかることがあります。</p>
+  </div>`;
 }
 function ratioCardHTML(rows){
   const tb = rows.reduce((a, r) => a + r.nB, 0), tm = rows.reduce((a, r) => a + r.nM, 0);
@@ -2589,7 +2681,7 @@ async function leaveFamily(){
     stopListeners();
     await deleteDoc(doc(fs, 'families', fid, 'members', S.user.uid));
     await setDoc(doc(fs, 'users', S.user.uid), { familyId: null });
-    S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.todos = {}; S.diaperBrands = null; S.diaperBrand = ''; S.ready = false;
+    S.familyId = null; S.events = []; S.members = {}; S.baby = {name:'', birth:''}; S.milton = null; S.tasks = {}; S.notes = {}; S.todos = {}; S.diaperBrands = null; S.diaperBrand = ''; S.milkBrands = null; S.milkBrand = ''; S.ready = false;
     renderOnboard();
     showScreen('onboard');
     toast('家族から抜けました');
@@ -2623,7 +2715,8 @@ async function exportData(){
       app: 'babylog', version: 2, exportedAt: new Date().toISOString(),
       baby: S.baby, events,
       family: { notes: S.notes || {}, tasks: S.tasks || {}, todos: S.todos || {}, milton: S.milton || null,
-                diaperBrands: S.diaperBrands || null, diaperBrand: S.diaperBrand || '' }
+                diaperBrands: S.diaperBrands || null, diaperBrand: S.diaperBrand || '',
+                milkBrands: S.milkBrands || null, milkBrand: S.milkBrand || '' }
     };
     download(`babylog_${fileDate()}.json`, JSON.stringify(data, null, 2), 'application/json');
     toast(`${events.length}件の記録を書き出しました ✓`);
@@ -2648,10 +2741,11 @@ async function exportCSV(){
     };
     const minutes = e => (e.type === 'sleep' || e.type === 'paci') && e.end ? Math.round((e.end - e.t) / MIN)
       : (e.type === 'feed' && e.sub !== 'ミルク' && e.amount) ? e.amount : '';
-    const head = ['日付', '時刻', '種類', '内容', '終了時刻', '時間(分)', 'ミルク量(ml)', '左(分)', '右(分)', 'うんちの色(便色カード)', 'うんちの状態', '出し方', 'おむつのブランド', '気になったこと', '体温(℃)', 'メモ', '記録した人'];
+    const head = ['日付', '時刻', '種類', '内容', '終了時刻', '時間(分)', 'ミルク量(ml)', 'ミルクの種類', '左(分)', '右(分)', 'うんちの色(便色カード)', 'うんちの状態', '出し方', 'おむつのブランド', '気になったこと', '体温(℃)', 'メモ', '記録した人'];
     const rows = evs.map(e => [
       ymd(e.t), hm(e.t), typeTxt(e), contentTxt(e), endTxt(e), minutes(e),
       e.type === 'feed' && e.sub === 'ミルク' ? (e.amount ?? '') : '',
+      e.type === 'feed' && e.sub === 'ミルク' ? (e.formula || '') : '',
       e.lSec ? f1(e.lSec / 60) : '', e.rSec ? f1(e.rSec / 60) : '',
       stoolOf(e.color) ? `${e.color}番（${stoolOf(e.color)[2]}）` : '',
       e.stool || '', isPoop(e) ? (e.enema ? '浣腸' : '自力') : '',
@@ -2707,6 +2801,8 @@ $('importFile').addEventListener('change', async e => {
       if(!S.milton && fam.milton && typeof fam.milton.t === 'number') up.milton = fam.milton;
       if(!S.diaperBrands && Array.isArray(fam.diaperBrands)) up.diaperBrands = fam.diaperBrands.filter(x => typeof x === 'string').slice(0, 30);
       if(!S.diaperBrand && typeof fam.diaperBrand === 'string' && fam.diaperBrand) up.diaperBrand = fam.diaperBrand;
+      if(!S.milkBrands && Array.isArray(fam.milkBrands)) up.milkBrands = fam.milkBrands.filter(x => typeof x === 'string').slice(0, 30);
+      if(!S.milkBrand && typeof fam.milkBrand === 'string' && fam.milkBrand) up.milkBrand = fam.milkBrand;
     }
     if(Object.keys(up).length) await updateDoc(doc(fs, 'families', S.familyId), up);
     if(S.arch){ S.arch = {}; S.archMonths = new Set(); }   // 過去の記録は読み込み直す
